@@ -18,6 +18,14 @@ final class CADStore: ObservableObject {
     @Published var wireframe = false
     @Published var cameraResetToken = 0
     @Published var showCodeDrawer = false
+    /// View → Show OpenSCAD Code sheet (the code is hidden from the main window by default).
+    @Published var showOpenSCADCode = false
+    /// Question whose "Other…" button was clicked; the next composer send answers it.
+    var pendingOtherQuestionID: UUID?
+    /// Mockup tab whose "Other comments…" was clicked; the next composer send is its feedback.
+    var mockupCommentTabID: UUID?
+    /// Text of the most recent AI reply, used to attach multiple-choice question buttons.
+    var lastAIReplyText: String?
     @Published var statusText = "Ready"
     @Published var lastLog = ""
     /// When the current Grok/OpenSCAD activity started, for the live elapsed timer.
@@ -177,7 +185,6 @@ final class CADStore: ObservableObject {
             project.fileURL = url
             project.name = url.deletingPathExtension().lastPathComponent
             project.isDirty = false
-            showCodeDrawer = true
             chatError = nil
             compileError = nil
             untitledDirectory = nil
@@ -334,6 +341,8 @@ final class CADStore: ObservableObject {
         let text = draft.trimmingCharacters(in: .whitespacesAndNewlines)
         guard !text.isEmpty, !isSending else { return }
         draft = ""
+        if consumeMockupCommentIfPending(text) { return }
+        noteOtherAnswerIfPending(text)
         messages.append(ChatMessage(role: .user, text: text))
         Task { await askGrok() }
     }
@@ -451,6 +460,16 @@ final class CADStore: ObservableObject {
     var lastUserRequest: String = ""
 
     func askGrok() async {
+        let questionOriginTabID = activeTabID
+        lastAIReplyText = nil
+        await performAskGrokRequest()
+        if !cancelRequested, let replyText = lastAIReplyText {
+            attachQuestionButtons(from: replyText, originTabID: questionOriginTabID)
+        }
+        lastAIReplyText = nil
+    }
+
+    private func performAskGrokRequest() async {
         let originTabID = activeTabID
         let originTabName = activeTabName
         if let lastUser = messages.last(where: { $0.role == .user }) {
@@ -504,9 +523,10 @@ final class CADStore: ObservableObject {
             }
             grokTask = task
             let reply = try await task.value
+            lastAIReplyText = reply.text
             let allActions = AIcadActionParser.parse(from: reply.text)
             let has2DAction = allActions.contains { $0.action == "create_2d_drawing" || $0.action == "export_edm_dxf" }
-            if has2DAction && !allActions.contains(where: { $0.action == "create_tab" }) {
+            if has2DAction && !allActions.contains(where: { Self.isTabCreationAction($0) }) {
                 let text = assistantMessage(for: reply.text, appliedCode: false)
                 if !text.isEmpty {
                     appendMessage(ChatMessage(role: .assistant, text: text), to: originTabID)
@@ -530,7 +550,7 @@ final class CADStore: ObservableObject {
                 return
             }
 
-            if AIcadActionParser.parse(from: reply.text).contains(where: { $0.action == "create_tab" }) {
+            if AIcadActionParser.parse(from: reply.text).contains(where: { Self.isTabCreationAction($0) }) {
                 if cancelRequested || Task.isCancelled {
                     messages.append(ChatMessage(role: .assistant, text: "Cancelled."))
                     return
@@ -737,6 +757,7 @@ final class CADStore: ObservableObject {
             }
             grokTask = task
             let reply = try await task.value
+            lastAIReplyText = reply.text
             if !cancelRequested, let code = reply.scadCode,
                wouldPolluteSourcePart(code),
                !lastUserRequestForCurrentTab.contains("Subtract the ") {
@@ -746,7 +767,7 @@ final class CADStore: ObservableObject {
                 return
             }
 
-            if !cancelRequested, AIcadActionParser.parse(from: reply.text).contains(where: { $0.action == "create_tab" }) {
+            if !cancelRequested, AIcadActionParser.parse(from: reply.text).contains(where: { Self.isTabCreationAction($0) }) {
                 var appliedCode = false
                 if let code = reply.scadCode, code.trimmingCharacters(in: .whitespacesAndNewlines) != current.trimmingCharacters(in: .whitespacesAndNewlines) {
                     recordManualEditIfNeeded()
@@ -782,6 +803,9 @@ final class CADStore: ObservableObject {
                 if !cancelRequested, let pin = AIcadActionParser.parse(from: reply.text).first(where: { $0.action == "place_pin" }) {
                     placeProposedPin(pin)
                 }
+            }
+            if !cancelRequested {
+                attachQuestionButtons(from: reply.text, originTabID: activeTabID)
             }
         } catch {
             if cancelRequested || error is CancellationError || (error as? URLError)?.code == .cancelled {

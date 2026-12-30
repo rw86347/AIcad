@@ -138,6 +138,13 @@ struct ContentView: View {
         .onReceive(NotificationCenter.default.publisher(for: .aicadExportSTL)) { _ in store.exportSTL() }
         .onReceive(NotificationCenter.default.publisher(for: .aicadExport3MF)) { _ in store.export3MF() }
         .onReceive(NotificationCenter.default.publisher(for: .aicadExportDXF)) { _ in store.exportWireEDMDXFFromUI() }
+        .sheet(isPresented: $store.showOpenSCADCode) {
+            OpenSCADCodeSheet()
+                .environmentObject(store)
+        }
+        .onReceive(NotificationCenter.default.publisher(for: .aicadToggleCode)) { _ in
+            store.showOpenSCADCode.toggle()
+        }
         .sheet(isPresented: $store.showFitTestDetailSheet) {
             if let report = store.lastFitTestReport {
                 FitTestDetailSheet(report: report)
@@ -252,6 +259,15 @@ struct TabChip: View {
             Text(tab.name)
                 .font(.callout.weight(isActive ? .semibold : .regular))
                 .lineLimit(1)
+            if tab.isMockup {
+                Text("MOCKUP")
+                    .font(.system(size: 9, weight: .heavy))
+                    .padding(.horizontal, 5)
+                    .padding(.vertical, 1)
+                    .background(Color.orange, in: Capsule())
+                    .foregroundStyle(.white)
+                    .help("Temporary mockup tab — answer \"Is this right?\" above the viewport")
+            }
             if store.tabs.count > 1 && isActive {
                 Button {
                     Task { await store.deleteTab(id: tab.id) }

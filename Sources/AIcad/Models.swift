@@ -20,6 +20,16 @@ struct ChatMessage: Identifiable, Equatable, Codable {
     var appliedCode: Bool
     /// Optional inspection image (PNG) shown as a thumbnail in the chat.
     var imagePNG: Data? = nil
+    /// Multiple-choice question from an AI ask_question action, shown as clickable buttons.
+    var questionPrompt: String? = nil
+    var questionOptions: [String]? = nil
+    var questionAllowsOther: Bool? = nil
+    /// The option the user clicked (or typed) for this question.
+    var selectedOption: String? = nil
+
+    var hasQuestionButtons: Bool {
+        !(questionOptions ?? []).isEmpty
+    }
 
     init(
         id: UUID = UUID(),
@@ -28,7 +38,11 @@ struct ChatMessage: Identifiable, Equatable, Codable {
         date: Date = Date(),
         isError: Bool = false,
         appliedCode: Bool = false,
-        imagePNG: Data? = nil
+        imagePNG: Data? = nil,
+        questionPrompt: String? = nil,
+        questionOptions: [String]? = nil,
+        questionAllowsOther: Bool? = nil,
+        selectedOption: String? = nil
     ) {
         self.id = id
         self.role = role
@@ -37,6 +51,30 @@ struct ChatMessage: Identifiable, Equatable, Codable {
         self.isError = isError
         self.appliedCode = appliedCode
         self.imagePNG = imagePNG
+        self.questionPrompt = questionPrompt
+        self.questionOptions = questionOptions
+        self.questionAllowsOther = questionAllowsOther
+        self.selectedOption = selectedOption
+    }
+
+    private enum CodingKeys: String, CodingKey {
+        case id, role, text, date, isError, appliedCode, imagePNG
+        case questionPrompt, questionOptions, questionAllowsOther, selectedOption
+    }
+
+    init(from decoder: Decoder) throws {
+        let c = try decoder.container(keyedBy: CodingKeys.self)
+        id = try c.decodeIfPresent(UUID.self, forKey: .id) ?? UUID()
+        role = try c.decodeIfPresent(ChatRole.self, forKey: .role) ?? .assistant
+        text = try c.decodeIfPresent(String.self, forKey: .text) ?? ""
+        date = try c.decodeIfPresent(Date.self, forKey: .date) ?? Date()
+        isError = try c.decodeIfPresent(Bool.self, forKey: .isError) ?? false
+        appliedCode = try c.decodeIfPresent(Bool.self, forKey: .appliedCode) ?? false
+        imagePNG = try c.decodeIfPresent(Data.self, forKey: .imagePNG)
+        questionPrompt = try c.decodeIfPresent(String.self, forKey: .questionPrompt)
+        questionOptions = try c.decodeIfPresent([String].self, forKey: .questionOptions)
+        questionAllowsOther = try c.decodeIfPresent(Bool.self, forKey: .questionAllowsOther)
+        selectedOption = try c.decodeIfPresent(String.self, forKey: .selectedOption)
     }
 }
 

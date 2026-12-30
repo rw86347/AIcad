@@ -11,6 +11,12 @@
 - [x] **File → Open Recent** submenu + **Enter** to submit in chat (`⇧↩` newline)
 - [x] Standalone pure-Swift `AIcad2D` AutoCAD R2000 (`.dxf`) wire-EDM engine & matched NEMA-23 motor + planetary transmission STLs
 - [x] Local git repository initialized on `main` with API-key/secret `.gitignore` & pre-commit scanning
+- [x] **Temporary Mockup Tabs with Interactive Confirmation (`[Yes] [No] [Other comments]`)**
+  - Let the AI create a temporary `Mockup` tab to visually confirm mating orientation, face selection, or rough layout, ring the bell, and show an inline **`Is this right? [Yes ✓] [No ✗] [Other comments…]`** bar (auto-cleaning or promoting the temp tab on approval)
+- [x] **Clickable Multiple-Choice AI Question Buttons in Chat** — AI ask_question with options / allowOther renders buttons inside the AI bubble; clicking records selectedOption and sends the choice to AI (POST /question/answer, POST /question/other)
+- [x] **Hide OpenSCAD Code Behind the Menu** — code panel removed from the main window; View → Show OpenSCAD Code (⌥⌘C) opens an editable sheet with Apply & Re-render (GET/POST /code/panel)
+- [x] **Single Main Window** — main scene uses Window("AIcad", id: "main") so macOS never opens a duplicate mirror window
+- [x] **AI 2D AutoCAD Drawing + Wire-EDM DXF Export, Tab Switching While AI Thinks, Clickable Fit-Test Details, Main-Thread Beachball Fix**
 
 ## In Progress Now
 - [ ] **3D Mesh Touch/Contact Analysis & Automatic Mating-Face Hole Extraction** — pairwise gap/touch/overlap detection (live overlay badge + AI context) and plane-sliced circle fitting for exact bolt-hole, bore, and boss coordinates on both mating faces
@@ -23,8 +29,6 @@
   - Automatic clocking/rotation optimizer (`0°..360°`) + flush contact & solid interference checks
   - Built-in `run_fit_test` tool + closed-loop AI self-fix + end-to-end verified 3/8" steel Motor-to-Transmission Adapter Plate & Assembly
   - Rename all user-facing "Grok" labels in `AIcad` UI to **AI**
-- [ ] **Temporary Mockup Tabs with Interactive Confirmation (`[Yes] [No] [Other comments]`)**
-  - Let the AI create a temporary `Mockup` tab to visually confirm mating orientation, face selection, or rough layout, ring the bell, and show an inline **`Is this right? [Yes ✓] [No ✗] [Other comments…]`** bar (auto-cleaning or promoting the temp tab on approval)
 - [ ] **Organic Angled/Curved Adapter Toolkit (`aicad_std.scad` + 3D Frames + Curved Fit-Tests)**
   - Built-in manifold-guaranteed OpenSCAD library (`lib/aicad_std.scad`): `loft_between_frames` (morphing square-to-round along 3D Bézier/arc spine), `hollow_loft` (uniform wall thickness), `flange_on_frame`, and smooth `blend_fillet` / structural gussets
   - Automatic 3D Mating-Frame extraction (`origin + normal + up`, span distance, bend angle, local 2D hole frames) + optional interactive bend-radius handle

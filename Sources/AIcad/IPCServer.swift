@@ -301,6 +301,14 @@ enum IPCRouter {
             return await drawing2DEndpoint(request)
         case ("POST", "/export/dxf"):
             return await exportDXFEndpoint(request)
+        case ("POST", "/question/answer"):
+            return await questionAnswerEndpoint(request)
+        case ("POST", "/question/other"):
+            return await questionOtherEndpoint(request)
+        case ("POST", "/mockup/answer"):
+            return await mockupAnswerEndpoint(request)
+        case ("POST", "/code/panel"), ("GET", "/code/panel"):
+            return await codePanelEndpoint(request)
         case ("GET", "/tabs"):
             return await listTabs()
         case ("POST", "/tabs"):
@@ -335,6 +343,9 @@ enum IPCRouter {
             "status": store.statusText,
             "busy": store.isSending || store.isRendering,
             "askingGrok": store.isSending,
+            "openSCADCodeShown": store.showOpenSCADCode,
+            "openSCADCodeInMainWindow": AIcadUILayout.showsOpenSCADCodeInMainWindow,
+            "activeTabIsMockup": store.activeTabIsMockup,
             "rendering": store.isRendering,
             "model": store.settings.model,
             "project": store.project.name,
@@ -1158,8 +1169,8 @@ enum IPCRouter {
         }
         let reply = blocks.joined(separator: String(UnicodeScalar(10)))
         let parsed = AIcadActionParser.parse(from: reply)
-        guard parsed.count == actions.count, parsed.allSatisfy({ $0.action == "create_tab" }) else {
-            return .error("/actions accepts create_tab actions", status: 400)
+        guard parsed.count == actions.count, parsed.allSatisfy({ $0.action == "create_tab" || $0.action == "create_mockup" }) else {
+            return .error("/actions accepts create_tab and create_mockup actions", status: 400)
         }
         await MainActor.run { store.isSending = true }
         await store.executeTabActions(in: reply, postMessage: (body["postMessage"] as? Bool) ?? false)
@@ -1262,7 +1273,11 @@ enum IPCRouter {
                     "text": message.text,
                     "date": formatter.string(from: message.date),
                     "isError": message.isError,
-                    "appliedCode": message.appliedCode
+                    "appliedCode": message.appliedCode,
+                    "questionPrompt": message.questionPrompt ?? NSNull(),
+                    "questionOptions": message.questionOptions ?? NSNull(),
+                    "questionAllowsOther": message.questionAllowsOther ?? NSNull(),
+                    "selectedOption": message.selectedOption ?? NSNull()
                 ]
             }
             return .json(["ok": true, "count": list.count, "messages": list])
@@ -1324,7 +1339,6 @@ enum IPCRouter {
             guard let store = store() else { return }
             store.project.scadCode = code
             store.project.isDirty = true
-            store.showCodeDrawer = true
         }
         await CADStore.shared_render()
         return await MainActor.run {
@@ -1521,5 +1535,118 @@ enum ViewportSnapshot {
     static func pngData(_ image: NSImage) -> Data? {
         guard let tiff = image.tiffRepresentation, let rep = NSBitmapImageRep(data: tiff) else { return nil }
         return rep.representation(using: .png, properties: [:])
+    }
+}
+
+
+// MARK: - Multiple-choice questions, mockup tabs, and the OpenSCAD code panel
+
+extension IPCRouter {
+    /// POST /question/answer {"option": "...", "messageID": "<uuid optional>", "optionIndex": 0, "send": true}
+    static func questionAnswerEndpoint(_ request: IPCRequest) async -> IPCResponse {
+        guard let store = await MainActor.run(body: { CADStore.shared }) else {
+            return .error("AIcad store is not ready", status: 503)
+        }
+        let body = jsonBody(request) ?? [:]
+        let messageID = (body["messageID"] as? String).flatMap { UUID(uuidString: $0) }
+        let send = (body["send"] as? Bool) ?? true
+        var option = (body["option"] as? String) ?? (body["answer"] as? String)
+        if option == nil, let idx = body["optionIndex"] as? Int {
+            option = await MainActor.run {
+                let m = messageID.flatMap { store.questionMessage(id: $0) } ?? store.latestUnansweredQuestion
+                guard let opts = m?.questionOptions, idx >= 0, idx < opts.count else { return nil }
+                return opts[idx]
+            }
+        }
+        guard let option, !option.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty else {
+            return .error("Body must include \"option\" (or a valid \"optionIndex\")", status: 400)
+        }
+        let busy = await MainActor.run { store.isSending }
+        if send && busy { return .error("AIcad is busy with another AI request", status: 409) }
+        let ok = await MainActor.run { store.answerQuestion(messageID: messageID, option: option, sendToAI: send) }
+        guard ok else { return .error("No open multiple-choice question matches", status: 404) }
+        if send {
+            let wait = (body["wait"] as? Bool) ?? true
+            if wait {
+                while await MainActor.run(body: { store.isSending }) {
+                    try? await Task.sleep(nanoseconds: 200_000_000)
+                }
+            }
+        }
+        return await MainActor.run {
+            var obj = statusObject(store)
+            obj["answered"] = option
+            return .json(obj)
+        }
+    }
+
+    /// POST /question/other {"messageID": "<uuid optional>"} — same as clicking "Other…".
+    static func questionOtherEndpoint(_ request: IPCRequest) async -> IPCResponse {
+        guard let store = await MainActor.run(body: { CADStore.shared }) else {
+            return .error("AIcad store is not ready", status: 503)
+        }
+        let body = jsonBody(request) ?? [:]
+        let messageID = (body["messageID"] as? String).flatMap { UUID(uuidString: $0) }
+        let id: UUID? = await MainActor.run { messageID ?? store.latestUnansweredQuestion?.id }
+        guard let id else { return .error("No open multiple-choice question", status: 404) }
+        await MainActor.run { store.beginOtherAnswer(messageID: id) }
+        return await MainActor.run { .json(statusObject(store)) }
+    }
+
+    /// POST /mockup/answer {"answer": "yes"|"no"|"other", "comments": "...", "tab": "<name|id optional>", "send": true}
+    static func mockupAnswerEndpoint(_ request: IPCRequest) async -> IPCResponse {
+        guard let store = await MainActor.run(body: { CADStore.shared }) else {
+            return .error("AIcad store is not ready", status: 503)
+        }
+        let body = jsonBody(request) ?? [:]
+        let raw = ((body["answer"] as? String) ?? "").trimmingCharacters(in: .whitespacesAndNewlines).lowercased()
+        let answer: CADStore.MockupAnswer?
+        switch raw {
+        case "yes", "y", "true": answer = .yes
+        case "no", "n", "false": answer = .no
+        case "other", "comments": answer = .other
+        default: answer = nil
+        }
+        guard let answer else { return .error("\"answer\" must be yes, no, or other", status: 400) }
+        let send = (body["send"] as? Bool) ?? true
+        let comments = body["comments"] as? String
+        let tabKey = (body["tab"] as? String) ?? (body["tabID"] as? String)
+        let tabID: UUID? = await MainActor.run {
+            if let tabKey { return store.findTab(tabKey)?.id }
+            if store.activeTabIsMockup { return store.activeTabID }
+            return store.tabs.first(where: { $0.isMockup })?.id
+        }
+        guard let tabID else { return .error("No temporary mockup tab is open", status: 404) }
+        let busy = await MainActor.run { store.isSending }
+        if send && busy { return .error("AIcad is busy with another AI request", status: 409) }
+        let ok = await store.answerMockup(tabID: tabID, answer: answer, comments: comments, sendToAI: send)
+        guard ok else { return .error("That tab is not a pending mockup", status: 404) }
+        return await MainActor.run {
+            var obj = statusObject(store)
+            obj["tabs"] = store.tabSummaries()
+            return .json(obj)
+        }
+    }
+
+    /// GET/POST /code/panel {"show": true|false} — the View → Show OpenSCAD Code sheet.
+    static func codePanelEndpoint(_ request: IPCRequest) async -> IPCResponse {
+        guard let store = await MainActor.run(body: { CADStore.shared }) else {
+            return .error("AIcad store is not ready", status: 503)
+        }
+        let body = jsonBody(request) ?? [:]
+        await MainActor.run {
+            if let show = body["show"] as? Bool {
+                store.showOpenSCADCode = show
+            } else if request.method == "POST", body["toggle"] as? Bool == true {
+                store.showOpenSCADCode.toggle()
+            }
+        }
+        return await MainActor.run {
+            .json([
+                "ok": true,
+                "openSCADCodeShown": store.showOpenSCADCode,
+                "openSCADCodeInMainWindow": AIcadUILayout.showsOpenSCADCodeInMainWindow
+            ])
+        }
     }
 }

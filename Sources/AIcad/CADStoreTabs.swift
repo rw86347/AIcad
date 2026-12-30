@@ -340,7 +340,8 @@ extension CADStore {
                 "messageCount": tab.messages.count,
                 "pinCount": tab.pins.count,
                 "imported": tab.importedAsset != nil,
-                "scadChars": tab.scadCode.count
+                "scadChars": tab.scadCode.count,
+                "isMockup": tab.isMockup
             ]
             obj["importedAsset"] = tab.importedAsset?.originalName ?? NSNull()
             obj["sizeX"] = tab.lastStats?.sizeX ?? NSNull()

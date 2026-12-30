@@ -7,7 +7,7 @@ struct AIcadApp: App {
     @StateObject private var store = CADStore()
 
     var body: some Scene {
-        WindowGroup("AIcad") {
+        Window("AIcad", id: "main") {
             ContentView()
                 .environmentObject(store)
                 .frame(minWidth: 980, minHeight: 640)
@@ -86,6 +86,12 @@ struct AIcadApp: App {
                 .keyboardShortcut("z", modifiers: [.command, .shift])
             }
             CommandGroup(after: .toolbar) {
+                Button(store.showOpenSCADCode ? "Hide OpenSCAD Code" : "Show OpenSCAD Code") {
+                    NotificationCenter.default.post(name: .aicadToggleCode, object: nil)
+                }
+                .keyboardShortcut("c", modifiers: [.command, .option])
+
+
                 Button("Re-render") {
                     NotificationCenter.default.post(name: .aicadRerender, object: nil)
                 }

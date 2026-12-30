@@ -63,6 +63,8 @@ struct ProjectTab: Codable, Equatable, Identifiable {
     var history: HistoryStack
     var lastStats: RenderStatsSnapshot?
     var drawing2D: Drawing2DDocument?
+    /// Temporary AI mockup tab awaiting the user's "Is this right?" answer.
+    var isMockup: Bool = false
 
     init(
         id: UUID = UUID(),
@@ -74,7 +76,8 @@ struct ProjectTab: Codable, Equatable, Identifiable {
         importedAsset: ImportedAssetInfo? = nil,
         history: HistoryStack = HistoryStack(),
         lastStats: RenderStatsSnapshot? = nil,
-        drawing2D: Drawing2DDocument? = nil
+        drawing2D: Drawing2DDocument? = nil,
+        isMockup: Bool = false
     ) {
         self.id = id
         self.name = name
@@ -86,10 +89,11 @@ struct ProjectTab: Codable, Equatable, Identifiable {
         self.history = history
         self.lastStats = lastStats
         self.drawing2D = drawing2D
+        self.isMockup = isMockup
     }
 
     private enum CodingKeys: String, CodingKey {
-        case id, name, slug, scadCode, messages, pins, importedAsset, history, lastStats, drawing2D
+        case id, name, slug, scadCode, messages, pins, importedAsset, history, lastStats, drawing2D, isMockup
     }
 
     init(from decoder: Decoder) throws {
@@ -104,6 +108,7 @@ struct ProjectTab: Codable, Equatable, Identifiable {
         history = try c.decodeIfPresent(HistoryStack.self, forKey: .history) ?? HistoryStack()
         lastStats = try c.decodeIfPresent(RenderStatsSnapshot.self, forKey: .lastStats)
         drawing2D = try c.decodeIfPresent(Drawing2DDocument.self, forKey: .drawing2D)
+        isMockup = try c.decodeIfPresent(Bool.self, forKey: .isMockup) ?? false
     }
 }
 

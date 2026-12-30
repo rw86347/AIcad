@@ -6,6 +6,16 @@ struct Viewport3DView: View {
     @EnvironmentObject var store: CADStore
 
     var body: some View {
+        VStack(spacing: 0) {
+            if store.activeTabIsMockup {
+                MockupConfirmationBanner()
+                    .environmentObject(store)
+            }
+            viewportContent
+        }
+    }
+
+    private var viewportContent: some View {
         Group {
             if let doc = store.activeDrawing2D {
                 Drawing2DViewportView(doc: doc, pngData: store.activeDrawing2DPNG)

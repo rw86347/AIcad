@@ -254,6 +254,11 @@ struct AIcadAction: Equatable {
     var outputPath: String? = nil
     var exportDXF: Bool? = nil
     var drawingSpecJSON: String? = nil
+    /// ask_question multiple-choice fields.
+    var options: [String]? = nil
+    var allowOther: Bool? = nil
+    /// create_tab / create_mockup temporary mockup flag.
+    var isMockup: Bool? = nil
 
     var drawingSpec: [String: Any]? {
         guard let raw = drawingSpecJSON, let data = raw.data(using: .utf8),
@@ -271,6 +276,35 @@ struct AIcadAction: Equatable {
     static func coordinate(_ value: Any?) -> Double? {
         guard !isBoolean(value), let v = number(value), v.isFinite, Float(v).isFinite else { return nil }
         return v
+    }
+
+    static func boolValue(_ value: Any?) -> Bool? {
+        guard let value else { return nil }
+        if isBoolean(value), let n = value as? NSNumber { return n.boolValue }
+        if let b = value as? Bool { return b }
+        if let s = value as? String {
+            switch s.trimmingCharacters(in: .whitespacesAndNewlines).lowercased() {
+            case "true", "yes", "1": return true
+            case "false", "no", "0": return false
+            default: return nil
+            }
+        }
+        return nil
+    }
+
+    /// Accepts an array of strings (or {label|text|title} objects) and returns trimmed, de-duplicated labels.
+    static func stringList(_ value: Any?) -> [String]? {
+        guard let arr = value as? [Any] else { return nil }
+        var out: [String] = []
+        for item in arr {
+            var label: String?
+            if let s = item as? String { label = s }
+            else if let d = item as? [String: Any] {
+                label = (d["label"] as? String) ?? (d["text"] as? String) ?? (d["title"] as? String) ?? (d["value"] as? String)
+            } else if let n = item as? NSNumber, !isBoolean(n) { label = n.stringValue }
+            if let cleaned = cleaned(label), !out.contains(cleaned) { out.append(cleaned) }
+        }
+        return out.isEmpty ? nil : out
     }
 
     static func cleaned(_ value: String?) -> String? {
@@ -326,6 +360,9 @@ struct AIcadAction: Equatable {
             return "Exported the wire-EDM AutoCAD R2000 (.dxf) file in millimeters."
         case "run_fit_test":
             return "Running the automated CAD Fit-Test Suite (Datum A flush faces, Datum B coaxial centering, Datum C virtual bolt & nut clearance)."
+        case "create_mockup":
+            let mockName = AIcadAction.cleaned(name) ?? AIcadAction.cleaned(tab) ?? "Mockup"
+            return "I opened a temporary Mockup tab (\(mockName)) for you to check. Is this right?"
         case "create_tab":
             guard let tabName = AIcadAction.cleaned(name) ?? AIcadAction.cleaned(tab) else {
                 return "I couldn't create a tab because I didn't provide a tab name."
@@ -527,6 +564,20 @@ enum AIcadActionParser {
                let data = try? JSONSerialization.data(withJSONObject: specObj),
                let str = String(data: data, encoding: .utf8) {
                 parsed.drawingSpecJSON = str
+            }
+            parsed.options = AIcadAction.stringList(json["options"] ?? json["choices"])
+            parsed.allowOther = AIcadAction.boolValue(json["allowOther"] ?? json["allow_other"])
+            parsed.isMockup = AIcadAction.boolValue(json["isMockup"] ?? json["is_mockup"] ?? json["mockup"])
+            if parsed.action == "create_mockup" {
+                parsed.isMockup = true
+                if parsed.name == nil { parsed.name = AIcadAction.cleaned(parsed.tab) ?? "Mockup" }
+                if parsed.scad == nil {
+                    if let lines = json["scad"] as? [String] {
+                        parsed.scad = lines.joined(separator: "\n")
+                    } else if let code = json["code"] as? String {
+                        parsed.scad = code
+                    }
+                }
             }
             if parsed.action == "create_tab" {
                 if parsed.name == nil { parsed.name = AIcadAction.cleaned(parsed.tab) }

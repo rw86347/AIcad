@@ -191,7 +191,7 @@ extension CADStore {
         let actions = AIcadActionParser.parse(from: replyText)
         let origin = originTabID ?? activeTabID
         let userLeftOrigin = activeTabID != origin
-        let lastCreate = actions.lastIndex(where: { $0.action == "create_tab" })
+        let lastCreate = actions.lastIndex(where: { CADStore.isTabCreationAction($0) })
 
         // Existing tabs are known before execution; compute accurate fallback text first.
         var initialText = AIcadActionParser.stripActions(from: replyText)
@@ -219,7 +219,7 @@ extension CADStore {
         for (index, action) in actions.enumerated() {
             if isCancelled() { break }
             switch action.action {
-            case "create_tab":
+            case "create_tab", "create_mockup":
                 sawCreate = true
                 var effectiveAction = action
                 if let name = action.name ?? action.tab, let code = action.scad,
@@ -268,6 +268,12 @@ extension CADStore {
                         }
                         loadActiveTab()
                     }
+                }
+                if action.isMockup == true || action.action == "create_mockup" {
+                    markMockup(tabID: id, isMockup: true)
+                    descriptions.append("This is a temporary Mockup tab — please check it: Is this right? [Yes ✓] [No ✗] [Other comments…]")
+                } else if action.isMockup == false {
+                    markMockup(tabID: id, isMockup: false)
                 }
                 if render { await renderTabInBackground(id) }
 

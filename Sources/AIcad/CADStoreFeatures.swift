@@ -578,4 +578,5 @@ extension Notification.Name {
     static let aicadUndo = Notification.Name("aicad.undo")
     static let aicadRedo = Notification.Name("aicad.redo")
     static let aicadFocusChat = Notification.Name("aicad.focusChat")
+    static let aicadToggleCode = Notification.Name("aicad.toggleCode")
 }

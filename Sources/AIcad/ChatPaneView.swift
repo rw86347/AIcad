@@ -46,8 +46,10 @@ struct ChatPaneView: View {
             }
             Divider()
             composer
-            Divider()
-            codeDrawer
+            if AIcadUILayout.showsOpenSCADCodeInMainWindow {
+                Divider()
+                codeDrawer
+            }
         }
         .background(Color(nsColor: .windowBackgroundColor))
         .onReceive(NotificationCenter.default.publisher(for: .aicadFocusChat)) { _ in
@@ -432,6 +434,10 @@ private struct MessageBubble: View {
                             store.openProofModal(for: message)
                         }
                         .help("Open this image in the huge zoomable viewer")
+                }
+                if message.hasQuestionButtons {
+                    QuestionButtonsView(message: message)
+                        .environmentObject(store)
                 }
                 if message.appliedCode {
                     Label("Model updated", systemImage: "cube")
