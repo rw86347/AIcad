@@ -68,7 +68,7 @@ Requests go to `https://api.x.ai/v1/chat/completions`.
 ## Use
 
 1. Type a description, for example “Phone stand with 60° tilt”.
-2. Press **⌘↩** or click **Send**.
+2. Press **↩** or click **Send**. Press **⇧↩** to insert a newline.
 3. Grok returns the full OpenSCAD model, and AIcad compiles it to STL and shows it.
 4. Ask for changes such as “make it 5 mm taller”, “round the edges”, or “add screw holes”. The current code is sent with every request.
 5. If OpenSCAD fails, click **Ask Grok to Fix**.

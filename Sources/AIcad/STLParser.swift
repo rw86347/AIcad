@@ -40,6 +40,7 @@ struct STLMesh: Equatable {
     /// Bounds in the original OpenSCAD coordinates, in millimeters.
     var bounds: STLBounds
     var format: STLFormat
+    var triangleColors: [STLColor?]? = nil
 
     var triangleCount: Int { triangles.count }
 }
@@ -342,6 +343,47 @@ enum STLParser {
 
         let vertexSource = SCNGeometrySource(vertices: positions)
         let normalSource = SCNGeometrySource(normals: normals)
+        if let colors = mesh.triangleColors, colors.count == mesh.triangles.count,
+           colors.contains(where: { $0 != nil }) {
+            var palette: [STLColor?] = []
+            var grouped: [[Int32]] = []
+            for (i, c) in colors.enumerated() {
+                let group: Int
+                if let existing = palette.firstIndex(where: { $0 == c }) {
+                    group = existing
+                } else {
+                    palette.append(c)
+                    grouped.append([])
+                    group = palette.count - 1
+                }
+                grouped[group].append(contentsOf: [Int32(i * 3), Int32(i * 3 + 1), Int32(i * 3 + 2)])
+            }
+            var elements: [SCNGeometryElement] = []
+            var materials: [SCNMaterial] = []
+            for (i, c) in palette.enumerated() {
+                var indices = grouped[i]
+                let data = Data(bytes: &indices, count: indices.count * MemoryLayout<Int32>.size)
+                elements.append(SCNGeometryElement(data: data, primitiveType: .triangles,
+                                                   primitiveCount: indices.count / 3,
+                                                   bytesPerIndex: MemoryLayout<Int32>.size))
+                let material = SCNMaterial()
+                if let c {
+                    material.diffuse.contents = NSColor(calibratedRed: c.r, green: c.g, blue: c.b, alpha: c.a)
+                    if c.a < 1 { material.transparency = c.a }
+                } else {
+                    material.diffuse.contents = color
+                }
+                material.specular.contents = NSColor(white: 0.35, alpha: 1)
+                material.shininess = 0.35
+                material.lightingModel = .blinn
+                material.isDoubleSided = true
+                materials.append(material)
+            }
+            let geometry = SCNGeometry(sources: [vertexSource, normalSource], elements: elements)
+            geometry.materials = materials
+            return geometry
+        }
+
         var indices: [Int32] = Array(0..<Int32(positions.count))
         let indexData = Data(bytes: &indices, count: indices.count * MemoryLayout<Int32>.size)
         let element = SCNGeometryElement(

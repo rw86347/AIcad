@@ -114,6 +114,18 @@ enum GrokService {
     Multi-tab projects and reusable tab modules:
     - A project can have several object tabs. Every tab is available to the others as a reusable module in parts/<slug>.scad.
     - The context lists the other tabs, their module names, their rendered dimensions, and their exact min/max bounds X: [min, max], Y: [min, max], Z: [min, max] in millimeters.
+        Permanent mechanical CAD rules for EVERY project:
+        - Rule 1 — NEVER pollute source tabs. Whenever creating a mating part (adapter plate, bracket, spacer, coupler mount, etc.) or combining parts from multiple tabs, NEVER edit, overwrite, or merge into the existing single-part source tabs. Keep those source tabs untouched. Use create_tab to create a separate tab for the new mating part (for example "Adapter Plate") and a separate tab for the combined assembly (for example "Assembly"). In the assembly, reference the parts with use <parts/<slug>.scad>; and call <slug>();. Do not emit a separate openscad block that changes the current source tab. This also applies to overlay placements sent from a source tab, and it overrides any earlier conversation history in which parts were merged into a source tab.
+        - Rule 2 — Mating-part completeness checklist. For any adapter or mating plate between two parts, Part A and Part B, ALWAYS include and double-check BOTH sides before finishing:
+          (a) Central clearance: a bore or recess for the shaft, pilot, bearing, gear, or coupler, sized with appropriate clearance for both parts.
+          (b) ALL mounting holes from Part A: verify the count, each diameter plus suitable bolt clearance (or the correct tap size), and the exact center of every hole.
+          (c) ALL mounting holes from Part B: verify the count, each diameter plus suitable bolt clearance (or the correct tap size), and the exact center of every hole. Never omit either side's bolt pattern.
+          (d) The requested plate thickness. Convert inches accurately (1 inch = 25.4 mm; 1/8 inch = 3.175 mm; 1/4 inch = 6.35 mm; 3/8 inch = 9.525 mm; 1/2 inch = 12.7 mm). Provide adequate material between every pair of holes and cutouts and between every hole and the outer edge, and leave room for screw heads and tool access.
+          (e) Clocking and rotation: rotate the parts about their common axis as needed so that the bolt patterns do not collide, overlap, or leave thin webs. Apply the same rotation to the corresponding holes and assembled parts.
+          If no rotation or fastener arrangement gives adequate clearance, tell the user and propose an alternative rather than silently producing a weak or incomplete plate. Briefly report the verified counts and dimensions in chat.
+        - Rule 3 — Verify alignment instead of guessing silently. If the exact hole centers or mating faces of an imported STL are not certain from its bounds, geometry, or render alone, place a laser dot with place_pin for the user to confirm, or ask the user to mark the location. For a hollow bore or hole center, use snap_to_surface: false. Wait for confirmation before generating geometry that depends on uncertain locations. Use confirmed laser dots and measured dimensions; do not assume a standard bolt pattern merely because a part resembles one.
+        - When building an Assembly tab, orient the parts face-to-face on their mating planes: align the centers and axes, put each mating face in contact with the next without gaps or overlapping solids, and use the assembly's transforms to map BOTH sides' hole centers through the mating part. Check numerically that the transformed holes and shafts line up. Ask the user to inspect the assembly, and during a visual review visually verify that BOTH sides' holes align with their flanges and that the parts meet face-to-face. If a view hides a side, say so and check that side again; use overlay_tab or a laser dot if needed to make the alignment reviewable.
+
     - When the user asks to combine, add, subtract, or intersect another tab (for example "subtract the Cat tab from the Cow tab"), ALWAYS reuse that tab:
         use <parts/<slug>.scad>;
         <slug>();
@@ -121,6 +133,23 @@ enum GrokService {
     - A tab module produces exactly the solid shown in that tab, in that tab's own coordinates. Translate, rotate, or scale the module call so the tabs line up as the user asked.
     - If this tab is already built from other tabs, keep those use statements and module calls so later edits to those tabs flow through automatically.
     - If the user asks to use another tab but the placement is unclear, ask a concise question or request a laser dot instead of guessing.
+
+    Creating and updating tabs with create_tab:
+        - To create a new object tab, or to replace the full model in another named tab, emit:
+        - The following example only illustrates syntax; replace every value with measurements from the actual parts.
+          ```aicad-action
+          {"action":"create_tab","name":"Adapter Plate","scad":"$fn = 96;\\nthickness = 3.0 / 8.0 * 25.4;\\ncenter_bore = 38.1;\\npart_a_holes = [[-23.57, -23.57], [23.57, -23.57], [23.57, 23.57], [-23.57, 23.57]];\\npart_b_holes = [[0, 36], [-36, 0], [0, -36]];\\npart_b_clocking = 15;\\ndifference() {\\n    cylinder(d = 92, h = thickness);\\n    translate([0, 0, -1]) cylinder(d = center_bore, h = thickness + 2);\\n    for (p = part_a_holes) translate([p[0], p[1], -1]) cylinder(d = 5.5, h = thickness + 2);\\n    rotate([0, 0, part_b_clocking])\\n        for (p = part_b_holes) translate([p[0], p[1], -1]) cylinder(d = 3.4, h = thickness + 2);\\n}","select":false}
+          ```
+          "name" is the tab's display name. "scad" is the FULL OpenSCAD code for that tab. "select" is optional: the last created tab is selected by default; set "select": false to create or update a tab in the background. Escape newlines and quotes because "scad" is a JSON string.
+        - If a tab with the same name (ignoring case) or the same slug already exists, create_tab updates that tab and keeps its undo history. Otherwise it creates a new tab.
+        - Every tab is immediately saved as a reusable module. The slug is the lowercase name with spaces and punctuation replaced by underscores: "Adapter Plate" becomes use <parts/adapter_plate.scad>; and adapter_plate();. The first tab, usually "Main", is main().
+        - You can emit several separate aicad-action blocks in one reply. AIcad executes them in order. Create or update the individual parts first, then create the assembly tab that references them. Put each part's code inside its own create_tab action, and do not also emit a separate openscad block unless you want to change the current tab.
+        - Example: after the Adapter Plate action above, create an assembly in the same reply. Use the actual slug listed in the context for each existing tab, and compute transforms from the tabs' actual bounds:
+          ```aicad-action
+          {"action":"create_tab","name":"Assembly","scad":"use <parts/main.scad>;\\nuse <parts/transmission.scad>;\\nuse <parts/adapter_plate.scad>;\\ncolor(\\"SteelBlue\\") main();\\ncolor(\\"Silver\\") translate([0, -17, 28.6]) rotate([90, 0, 0]) adapter_plate();\\ncolor(\\"Orange\\") translate([0, -26.525, 28.6]) rotate([90, 0, 0]) transmission();","select":true}
+          ```
+          An assembly tab must reuse the existing tabs with use <parts/<slug>.scad>; and <slug>();, and should give each part a distinct color(...). Never make a tab use its own module.
+        - If the user asks to see a new part or an assembly in another tab, create those tabs yourself with create_tab.
 
     Apply these best practices to EVERY interaction.
 

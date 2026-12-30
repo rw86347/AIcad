@@ -28,26 +28,21 @@ struct Viewport3DView: View {
             hud
                 .padding(12)
 
-            if store.isBusy {
-                VStack {
-                    Spacer()
-                    ActivityPill(compact: false)
-                        .padding(.bottom, 18)
-                }
-                .frame(maxWidth: .infinity, maxHeight: .infinity)
-            }
-
             VStack(spacing: 8) {
-                Spacer()
                 if let overlay = store.overlay {
                     OverlayPlacementBar(overlay: overlay)
                 }
                 if store.isPinModeActive {
                     pendingPinBanner
                 }
+                if store.isBusy {
+                    ActivityPill(compact: false)
+                        .fixedSize(horizontal: false, vertical: true)
+                }
             }
-            .padding(.bottom, 64)
-            .frame(maxWidth: .infinity, maxHeight: .infinity)
+            .padding(.horizontal, 12)
+            .padding(.bottom, 18)
+            .frame(maxWidth: .infinity, maxHeight: .infinity, alignment: .bottom)
         }
         .onDrop(of: [.fileURL], isTargeted: nil) { providers in
             guard let provider = providers.first else { return false }

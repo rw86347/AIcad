@@ -88,7 +88,12 @@ struct OverlayState: Codable, Equatable {
         if let instruction, !instruction.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty {
             text += "\n" + instruction.trimmingCharacters(in: .whitespacesAndNewlines)
         }
-        text += "\nUse this exact transform for the \(tabSlug)() module. Return the full updated model."
+        text += "\nUse this exact transform for the \(tabSlug)() module."
+        if operation == "subtract" {
+            text += " Return the full updated model."
+        } else {
+            text += " Keep the current source tab unchanged. Use create_tab to create or update a separate Assembly tab that references both tabs, with distinct colors."
+        }
         return text
     }
 

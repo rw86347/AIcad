@@ -199,6 +199,7 @@ extension CADStore {
         An overlay of tab "\(state.tabName)" (module \(state.tabSlug)()) is currently shown in translucent \(state.color) on top of tab "\(activeTabName)".
         Current overlay placement: \(state.callText)
         If the user refers to "this placement" or sends an overlay placement, use exactly that transform.
+        To save a mating or combination, use create_tab for a separate Assembly tab. Do not overwrite the single-part source tabs.
         """
     }
 }

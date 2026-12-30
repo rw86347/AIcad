@@ -137,7 +137,7 @@ enum OpenSCADEngine {
         return args
     }
 
-    static func compile(scad: String, binary: String?, timeout: TimeInterval = 120, assetsDirectory: URL? = nil) async throws -> OpenSCADCompileResult {
+    static func compile(scad: String, binary: String?, timeout: TimeInterval = 120, assetsDirectory: URL? = nil, preserveColors: Bool = true) async throws -> OpenSCADCompileResult {
         let source = scad.trimmingCharacters(in: .whitespacesAndNewlines)
         guard !source.isEmpty else { throw OpenSCADError.emptySource }
         guard let binary, FileManager.default.isExecutableFile(atPath: binary) else {
@@ -195,7 +195,23 @@ enum OpenSCADEngine {
         }
 
         do {
-            let mesh = try STLParser.parse(data)
+            var mesh = try STLParser.parse(data)
+            if preserveColors, !Task.isCancelled {
+                let coloredSources = OpenSCADColors.sources(for: source)
+                if !coloredSources.isEmpty {
+                    var components: [(color: STLColor?, mesh: STLMesh)] = []
+                    for item in coloredSources {
+                        if Task.isCancelled { break }
+                        if let component = try? await compile(scad: item.code, binary: binary, timeout: timeout,
+                                                              assetsDirectory: assetsDirectory, preserveColors: false) {
+                            components.append((color: item.color, mesh: component.mesh))
+                        }
+                    }
+                    if !components.isEmpty {
+                        OpenSCADColors.apply(components, to: &mesh)
+                    }
+                }
+            }
             return OpenSCADCompileResult(
                 stlData: data,
                 mesh: mesh,

@@ -145,6 +145,11 @@ struct ChatPaneView: View {
                 .font(.body)
                 .focused($inputFocused)
                 .frame(minHeight: 64, maxHeight: 120)
+                .background(
+                    ChatReturnKeyMonitor(
+                        send: { store.sendDraft() }
+                    )
+                )
                 .scrollContentBackground(.hidden)
                 .padding(6)
                 .background(Color(nsColor: .textBackgroundColor), in: RoundedRectangle(cornerRadius: 8))
@@ -152,16 +157,10 @@ struct ChatPaneView: View {
                     RoundedRectangle(cornerRadius: 8)
                         .stroke(Color(nsColor: .separatorColor), lineWidth: 1)
                 )
-                .onKeyPress(.return, phases: .down) { press in
-                    if press.modifiers.contains(.command) {
-                        store.sendDraft()
-                        return .handled
-                    }
-                    return .ignored
-                }
+
 
             HStack {
-                Text("⌘↩ to send")
+                Text("↩ to send · ⇧↩ newline")
                     .font(.caption)
                     .foregroundStyle(.secondary)
                 Spacer()
@@ -241,6 +240,80 @@ struct ChatPaneView: View {
 }
 
 /// Shows Grok's live thoughts and the reply as tokens stream in.
+
+/// Handles Return only while the chat composer itself has keyboard focus.
+private struct ChatReturnKeyMonitor: NSViewRepresentable {
+    var send: () -> Void
+
+    final class MonitorView: NSView {
+        var send: (() -> Void)?
+        var monitor: Any?
+
+        override func hitTest(_ point: NSPoint) -> NSView? { nil }
+
+        override func viewDidMoveToWindow() {
+            super.viewDidMoveToWindow()
+            removeMonitor()
+            guard window != nil else { return }
+            monitor = NSEvent.addLocalMonitorForEvents(matching: .keyDown) { [weak self] event in
+                guard let self else { return event }
+                return self.handle(event)
+            }
+        }
+
+        func removeMonitor() {
+            if let monitor { NSEvent.removeMonitor(monitor) }
+            monitor = nil
+        }
+
+        func handle(_ event: NSEvent) -> NSEvent? {
+            guard event.keyCode == 36 || event.keyCode == 76,
+                  let window, event.window === window, window.attachedSheet == nil,
+                  let textView = window.firstResponder as? NSTextView,
+                  textView.isEditable, !isHiddenOrHasHiddenAncestor else { return event }
+
+            // The padding around the editor is 6 points. Use the editor's scroll view
+            // to distinguish this composer from the OpenSCAD code editor.
+            let editor: NSView = textView.enclosingScrollView ?? textView
+            let rect = editor.convert(editor.bounds, to: self)
+            let center = NSPoint(x: rect.midX, y: rect.midY)
+            guard bounds.insetBy(dx: -8, dy: -8).contains(center) else { return event }
+
+            // Let an input method confirm its composed text.
+            if textView.hasMarkedText() { return event }
+
+            let modifiers = event.modifierFlags.intersection([.shift, .command, .option, .control])
+            if modifiers == .shift {
+                textView.insertNewlineIgnoringFieldEditor(nil)
+                return nil
+            }
+            if modifiers.isEmpty || modifiers == .command {
+                if !event.isARepeat { send?() }
+                return nil
+            }
+            return event
+        }
+
+        deinit {
+            if let monitor { NSEvent.removeMonitor(monitor) }
+        }
+    }
+
+    func makeNSView(context: Context) -> MonitorView {
+        let view = MonitorView()
+        view.send = send
+        return view
+    }
+
+    func updateNSView(_ view: MonitorView, context: Context) {
+        view.send = send
+    }
+
+    static func dismantleNSView(_ view: MonitorView, coordinator: ()) {
+        view.removeMonitor()
+    }
+}
+
 private struct LiveStreamView: View {
     @EnvironmentObject var store: CADStore
 

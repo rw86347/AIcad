@@ -29,6 +29,24 @@ struct AIcadApp: App {
                     NotificationCenter.default.post(name: .aicadOpen, object: nil)
                 }
                 .keyboardShortcut("o", modifiers: .command)
+
+                Menu("Open Recent") {
+                    if store.recentProjects.isEmpty {
+                        Button("No Recent Projects") {}
+                            .disabled(true)
+                    } else {
+                        ForEach(store.recentProjects, id: \.self) { path in
+                            Button(RecentProjectsStore.menuTitle(for: path, among: store.recentProjects)) {
+                                store.openRecentProject(path)
+                            }
+                        }
+                    }
+                    Divider()
+                    Button("Clear Menu") {
+                        store.clearRecentProjects()
+                    }
+                    .disabled(store.recentProjects.isEmpty)
+                }
             }
             CommandGroup(replacing: .saveItem) {
                 Button("Save .scad") {

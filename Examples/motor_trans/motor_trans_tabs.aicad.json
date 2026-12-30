@@ -1,0 +1,235 @@
+{
+  "activeTabID" : "6F681CE7-B220-4FD2-B12C-E990678F0700",
+  "model" : "grok-4.20-0309-reasoning",
+  "savedAt" : "reference:820302048.30282",
+  "scadFileName" : "motor_trans_tabs.scad",
+  "tabs" : [
+    {
+      "history" : {
+        "entries" : [
+          {
+            "id" : "D3EFEFF2-85E5-4417-B62D-A6D5422A9BE2",
+            "importedAsset" : {
+              "fileName" : "motor_nema23.stl",
+              "originalFormat" : "stl",
+              "originalName" : "motor_nema23.stl",
+              "rawMaxX" : 1200.7705078125,
+              "rawMaxY" : -45.400001525878906,
+              "rawMaxZ" : 86.4238052368164,
+              "rawMinX" : 1143.5704345703125,
+              "rawMinY" : -120.5999984741211,
+              "rawMinZ" : 29.223806381225586,
+              "triangleCount" : 3132
+            },
+            "messageCount" : 1,
+            "pins" : [
+
+            ],
+            "scadCode" : "\/\/ Imported base object: motor_nema23.stl (57.20 x 75.20 x 57.20 mm)\n\/\/ Normalized: centered on X\/Y, resting flat on Z = 0.\n\/\/ Normalized bounds: X: [-28.60, 28.60], Y: [-37.60, 37.60], Z: [0, 57.20]\nmodule imported_part() {\n    translate([-1172.1705, 83, -29.2238])\n        import(\"assets\/motor_nema23.stl\", convexity = 10);\n}\n\ndifference() {\n    union() {\n        imported_part();\n        \/\/ Additions go here\n    }\n    \/\/ Subtractions go here\n}\n",
+            "summary" : "Imported motor_nema23.stl",
+            "timestamp" : "reference:820300016.471674"
+          },
+          {
+            "id" : "6C74A962-7FDC-49B9-922D-E3B6E354DFF8",
+            "importedAsset" : {
+              "fileName" : "motor_nema23.stl",
+              "originalFormat" : "stl",
+              "originalName" : "motor_nema23.stl",
+              "rawMaxX" : 1200.7705078125,
+              "rawMaxY" : -45.400001525878906,
+              "rawMaxZ" : 86.4238052368164,
+              "rawMinX" : 1143.5704345703125,
+              "rawMinY" : -120.5999984741211,
+              "rawMinZ" : 29.223806381225586,
+              "triangleCount" : 3132
+            },
+            "messageCount" : 3,
+            "pins" : [
+              {
+                "color" : "red",
+                "createdAt" : "reference:820302048.248777",
+                "floating" : false,
+                "id" : "931EA883-1B0C-430C-9662-DB37A326CD56",
+                "label" : "Motor center",
+                "normalX" : 0,
+                "normalY" : -1,
+                "normalZ" : 0,
+                "x" : 0,
+                "y" : -37.599998474121094,
+                "z" : 28.600000381469727
+              }
+            ],
+            "scadCode" : "\/\/ Imported base object: motor_nema23.stl (57.20 x 75.20 x 57.20 mm)\n\/\/ Normalized: centered on X\/Y, resting flat on Z = 0.\n\/\/ Normalized bounds: X: [-28.60, 28.60], Y: [-37.60, 37.60], Z: [0, 57.20]\nmodule imported_part() {\n    translate([-1172.1705, 83, -29.2238])\n        import(\"assets\/motor_nema23.stl\", convexity = 10);\n}\n\ndifference() {\n    union() {\n        imported_part();\n        \/\/ Additions go here\n    }\n    \/\/ Subtractions go here\n}\n",
+            "summary" : "Placed red laser dot (Motor center)",
+            "timestamp" : "reference:820302048.249217"
+          }
+        ],
+        "index" : 1
+      },
+      "id" : "6F681CE7-B220-4FD2-B12C-E990678F0700",
+      "importedAsset" : {
+        "fileName" : "motor_nema23.stl",
+        "originalFormat" : "stl",
+        "originalName" : "motor_nema23.stl",
+        "rawMaxX" : 1200.7705078125,
+        "rawMaxY" : -45.400001525878906,
+        "rawMaxZ" : 86.4238052368164,
+        "rawMinX" : 1143.5704345703125,
+        "rawMinY" : -120.5999984741211,
+        "rawMinZ" : 29.223806381225586,
+        "triangleCount" : 3132
+      },
+      "lastStats" : {
+        "maxX" : 28.600008010864258,
+        "maxY" : 37.599998474121094,
+        "maxZ" : 57.20000457763672,
+        "minX" : -28.600065231323242,
+        "minY" : -37.599998474121094,
+        "minZ" : 6.381225375662325e-06,
+        "sizeX" : 57.2000732421875,
+        "sizeY" : 75.19999694824219,
+        "sizeZ" : 57.19999694824219,
+        "triangleCount" : 3132
+      },
+      "messages" : [
+        {
+          "appliedCode" : false,
+          "date" : "reference:820300015.642188",
+          "id" : "2AD0F271-E336-4131-94ED-42E299943A8E",
+          "isError" : false,
+          "role" : "assistant",
+          "text" : "Imported motor_nema23.stl (57.20 x 75.20 x 57.20 mm, 3132 triangles). It is centered on X\/Y and rests on Z = 0. Normalized bounds: X: [-28.60, 28.60], Y: [-37.60, 37.60], Z: [0, 57.20]. Tell me what to add or subtract."
+        },
+        {
+          "appliedCode" : false,
+          "date" : "reference:820300456.79013",
+          "id" : "E73BC637-4C6B-4D21-9A9F-D8F04D3A7621",
+          "isError" : false,
+          "role" : "user",
+          "text" : "can you place a laser dot on what you think the center of the motor is?"
+        },
+        {
+          "appliedCode" : false,
+          "date" : "reference:820300466.447863",
+          "id" : "340E204F-449B-4A7B-B18C-06261909E091",
+          "isError" : false,
+          "role" : "assistant",
+          "text" : "(action requested)"
+        },
+        {
+          "appliedCode" : false,
+          "date" : "reference:820302048.249317",
+          "id" : "E0509952-BF16-4FC8-B655-DDC090276BC7",
+          "isError" : false,
+          "role" : "user",
+          "text" : "Red laser dot (Motor center) placed at OpenSCAD coordinates x = 0.00 mm, y = -37.60 mm, z = 28.60 mm, surface normal (0.000, -1.000, 0.000)."
+        }
+      ],
+      "name" : "Main",
+      "pins" : [
+        {
+          "color" : "red",
+          "createdAt" : "reference:820302048.248777",
+          "floating" : false,
+          "id" : "931EA883-1B0C-430C-9662-DB37A326CD56",
+          "label" : "Motor center",
+          "normalX" : 0,
+          "normalY" : -1,
+          "normalZ" : 0,
+          "x" : 0,
+          "y" : -37.599998474121094,
+          "z" : 28.600000381469727
+        }
+      ],
+      "scadCode" : "\/\/ Imported base object: motor_nema23.stl (57.20 x 75.20 x 57.20 mm)\n\/\/ Normalized: centered on X\/Y, resting flat on Z = 0.\n\/\/ Normalized bounds: X: [-28.60, 28.60], Y: [-37.60, 37.60], Z: [0, 57.20]\nmodule imported_part() {\n    translate([-1172.1705, 83, -29.2238])\n        import(\"assets\/motor_nema23.stl\", convexity = 10);\n}\n\ndifference() {\n    union() {\n        imported_part();\n        \/\/ Additions go here\n    }\n    \/\/ Subtractions go here\n}\n",
+      "slug" : "main"
+    },
+    {
+      "history" : {
+        "entries" : [
+          {
+            "id" : "0BDD2C54-07CB-448A-A65C-995E309DE393",
+            "importedAsset" : {
+              "fileName" : "transmission_planetary_housing.stl",
+              "originalFormat" : "stl",
+              "originalName" : "transmission_planetary_housing.stl",
+              "rawMaxX" : 34.38417434692383,
+              "rawMaxY" : 36,
+              "rawMaxZ" : 19,
+              "rawMinX" : -34.38417434692383,
+              "rawMinY" : -36,
+              "rawMinZ" : -1.75,
+              "triangleCount" : 35484
+            },
+            "messageCount" : 1,
+            "pins" : [
+
+            ],
+            "scadCode" : "\/\/ Imported base object: transmission_planetary_housing.stl (68.77 x 72.00 x 20.75 mm)\n\/\/ Normalized: centered on X\/Y, resting flat on Z = 0.\n\/\/ Normalized bounds: X: [-34.38, 34.38], Y: [-36.00, 36.00], Z: [0, 20.75]\nmodule imported_part() {\n    translate([0, 0, 1.75])\n        import(\"assets\/transmission_planetary_housing.stl\", convexity = 10);\n}\n\ndifference() {\n    union() {\n        imported_part();\n        \/\/ Additions go here\n    }\n    \/\/ Subtractions go here\n}\n",
+            "summary" : "Imported transmission_planetary_housing.stl",
+            "timestamp" : "reference:820300018.995212"
+          }
+        ],
+        "index" : 0
+      },
+      "id" : "78AD405A-119E-4AE7-BB47-0B3A5730214E",
+      "importedAsset" : {
+        "fileName" : "transmission_planetary_housing.stl",
+        "originalFormat" : "stl",
+        "originalName" : "transmission_planetary_housing.stl",
+        "rawMaxX" : 34.38417434692383,
+        "rawMaxY" : 36,
+        "rawMaxZ" : 19,
+        "rawMinX" : -34.38417434692383,
+        "rawMinY" : -36,
+        "rawMinZ" : -1.75,
+        "triangleCount" : 35484
+      },
+      "lastStats" : {
+        "maxX" : 34.38417434692383,
+        "maxY" : 36,
+        "maxZ" : 20.75,
+        "minX" : -34.38417434692383,
+        "minY" : -36,
+        "minZ" : 0,
+        "sizeX" : 68.76834869384766,
+        "sizeY" : 72,
+        "sizeZ" : 20.75,
+        "triangleCount" : 35484
+      },
+      "messages" : [
+        {
+          "appliedCode" : false,
+          "date" : "reference:820300018.162844",
+          "id" : "74BA43F0-12C1-4F77-A9C7-E37640C70F6A",
+          "isError" : false,
+          "role" : "assistant",
+          "text" : "Imported transmission_planetary_housing.stl (68.77 x 72.00 x 20.75 mm, 35484 triangles). It is centered on X\/Y and rests on Z = 0. Normalized bounds: X: [-34.38, 34.38], Y: [-36.00, 36.00], Z: [0, 20.75]. Tell me what to add or subtract."
+        },
+        {
+          "appliedCode" : false,
+          "date" : "reference:820300107.304606",
+          "id" : "2BC90025-A406-48A9-B941-30C163F3F094",
+          "isError" : false,
+          "role" : "user",
+          "text" : "ok now make an adaptor plate from 3\/8th inch steal to mate main and the transmission"
+        },
+        {
+          "appliedCode" : false,
+          "date" : "reference:820300146.82757",
+          "id" : "23CD69E3-9B27-4BD5-87C1-E623016F001A",
+          "isError" : false,
+          "role" : "assistant",
+          "text" : "**To design a precise 9.525 mm thick steel adaptor plate that mates the NEMA23 motor (Main tab) to the planetary housing (Transmission tab), I need details on the mounting patterns.**\n\nPlease provide or mark (using laser dots on the model):\n- Number, positions, and diameters of mounting holes on the transmission flange.\n- Confirmation of the NEMA23 motor bolt pattern (typically 4 holes on a ~47.1 mm square) and hole diameter.\n- Any required centering\/pilot diameters or recesses (e.g. register for the motor shaft or housing OD).\n- Preferred outer shape\/diameter of the plate and whether holes should be through-holes or counterbored.\n\nOnce I have this, I can generate the full parametric plate model."
+        }
+      ],
+      "name" : "Transmission",
+      "pins" : [
+
+      ],
+      "scadCode" : "\/\/ Imported base object: transmission_planetary_housing.stl (68.77 x 72.00 x 20.75 mm)\n\/\/ Normalized: centered on X\/Y, resting flat on Z = 0.\n\/\/ Normalized bounds: X: [-34.38, 34.38], Y: [-36.00, 36.00], Z: [0, 20.75]\nmodule imported_part() {\n    translate([0, 0, 1.75])\n        import(\"assets\/transmission_planetary_housing.stl\", convexity = 10);\n}\n\ndifference() {\n    union() {\n        imported_part();\n        \/\/ Additions go here\n    }\n    \/\/ Subtractions go here\n}\n",
+      "slug" : "transmission"
+    }
+  ],
+  "version" : 3
+}

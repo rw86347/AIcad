@@ -58,6 +58,8 @@ final class CADStore: ObservableObject {
     /// All object tabs in this project. The live properties above mirror the active tab.
     @Published var tabs: [ProjectTab] = []
     @Published var activeTabID = UUID()
+    @Published var recentProjects: [String] = []
+    var recentProjectStore = RecentProjectsStore()
     var tabRuntime: [UUID: TabRuntimeState] = [:]
     /// Incremented whenever any tab's code changes, so tabs that reuse parts re-render.
     var partsRevision = 0
@@ -77,6 +79,7 @@ final class CADStore: ObservableObject {
 
     init() {
         CADStore.shared = self
+        recentProjects = recentProjectStore.paths
         resetTabs()
     }
 
@@ -194,6 +197,7 @@ final class CADStore: ObservableObject {
             }
             pinRevision += 1
             writePartModules()
+            recordRecentProject(url)
             Task {
                 // Render every tab once so each tab has dimensions for cross-tab prompts and an instant cached mesh.
                 await renderAllTabs()
@@ -233,9 +237,11 @@ final class CADStore: ObservableObject {
         }
         copyAssets(from: previousAssets, beside: url)
         flushActiveTab()
+        var succeeded = true
         do {
             try PartModules.writeAll(tabs, in: url.deletingLastPathComponent())
         } catch {
+            succeeded = false
             chatError = "Saved \(url.lastPathComponent), but could not write parts/: \(error.localizedDescription)"
         }
         let sidecar = AIcadSessionContext.sidecarURL(for: url)
@@ -243,8 +249,10 @@ final class CADStore: ObservableObject {
             try sessionContext(scadFileName: url.lastPathComponent).write(to: sidecar)
             statusText = "Saved \(url.lastPathComponent) and context \(sidecar.lastPathComponent)"
         } catch {
+            succeeded = false
             chatError = "Saved \(url.lastPathComponent), but could not save context: \(error.localizedDescription)"
         }
+        if succeeded { recordRecentProject(url) }
     }
 
     /// Saves the .scad and its sidecar to a given URL without showing a panel.
@@ -417,12 +425,42 @@ final class CADStore: ObservableObject {
             }
             grokTask = task
             let reply = try await task.value
+            if !cancelRequested, let code = reply.scadCode,
+               wouldPolluteSourcePart(code),
+               !lastUserRequestForCurrentTab.contains("Subtract the ") {
+                let redirected = redirectCombinedCode(code, replyText: reply.text)
+                await executeTabActions(in: redirected, isCancelled: { self.cancelRequested })
+                if !cancelRequested { SoundNotifier.ring() }
+                return
+            }
+
+            if AIcadActionParser.parse(from: reply.text).contains(where: { $0.action == "create_tab" }) {
+                if cancelRequested || Task.isCancelled {
+                    messages.append(ChatMessage(role: .assistant, text: "Cancelled."))
+                    return
+                }
+                var appliedCode = false
+                if let code = reply.scadCode {
+                    recordManualEditIfNeeded()
+                    project.scadCode = code.hasSuffix("\n") ? code : code + "\n"
+                    clearOverlay()
+                    project.isDirty = true
+                    appliedCode = true
+                    await renderCurrent()
+                    pushHistory("Grok updated the model")
+                }
+                await executeTabActions(in: reply.text, appliedCode: appliedCode, isCancelled: { self.cancelRequested })
+                if !cancelRequested { SoundNotifier.ring() }
+                return
+            }
+
             let actions = AIcadActionParser.parse(from: reply.text)
             let wantsPlacedPin = actions.contains { $0.action == "place_pin" }
             let wantsPin = actions.contains { $0.action == "request_pin" } && !wantsPlacedPin
             let wantsOverlay = actions.contains { $0.action == "overlay_tab" }
             if let code = reply.scadCode, !wantsPin {
                 project.scadCode = code.hasSuffix("\n") ? code : code + "\n"
+                clearOverlay()
                 project.isDirty = true
                 let message = ChatMessage(role: .assistant, text: assistantMessage(for: reply.text, appliedCode: true), appliedCode: true)
                 messages.append(message)
@@ -541,6 +579,8 @@ final class CADStore: ObservableObject {
         - disconnected, floating, or missing geometry, and whether it is a single closed, usable, 3D-printable solid with a solid base and adequate walls.
         Check each feature that applies, one by one. If a feature is defined in the code but is not visible in the render, confirm that it is actually included in the final geometry.
         
+                If this is a mating part or an assembly, check the central bore clearance, ALL mounting holes for BOTH mating parts, the requested thickness, edge and web clearance, and rotational clocking. For an assembly, verify that the parts meet face-to-face and that the holes on BOTH sides align with their flanges. Never merge mating parts into a single-part source tab. If uncertain about hidden or imported geometry, do not guess; identify what needs confirmation.
+
         If anything is missing, incorrect, or worth improving, reply with a short critique naming the problem and the FULL improved model in one openscad code block.
         Only if you have verified every requested feature and all of them match, briefly confirm the features you checked, say that it looks good, and do NOT output any code block.
         """
@@ -576,8 +616,32 @@ final class CADStore: ObservableObject {
             }
             grokTask = task
             let reply = try await task.value
+            if !cancelRequested, let code = reply.scadCode,
+               wouldPolluteSourcePart(code),
+               !lastUserRequestForCurrentTab.contains("Subtract the ") {
+                let redirected = redirectCombinedCode(code, replyText: reply.text)
+                await executeTabActions(in: redirected, isCancelled: { self.cancelRequested })
+                if !cancelRequested { SoundNotifier.ring() }
+                return
+            }
+
+            if !cancelRequested, AIcadActionParser.parse(from: reply.text).contains(where: { $0.action == "create_tab" }) {
+                var appliedCode = false
+                if let code = reply.scadCode, code.trimmingCharacters(in: .whitespacesAndNewlines) != current.trimmingCharacters(in: .whitespacesAndNewlines) {
+                    recordManualEditIfNeeded()
+                    project.scadCode = code.hasSuffix("\n") ? code : code + "\n"
+                    clearOverlay()
+                    project.isDirty = true
+                    appliedCode = true
+                    await renderCurrent()
+                    pushHistory("Visual review refinement")
+                }
+                await executeTabActions(in: reply.text, appliedCode: appliedCode, isCancelled: { self.cancelRequested })
+                return
+            }
             if let code = reply.scadCode, code.trimmingCharacters(in: .whitespacesAndNewlines) != current.trimmingCharacters(in: .whitespacesAndNewlines) {
                 project.scadCode = code.hasSuffix("\n") ? code : code + "\n"
+                clearOverlay()
                 project.isDirty = true
                 let message = ChatMessage(role: .assistant, text: assistantMessage(for: reply.text, appliedCode: true), appliedCode: true)
                 messages.append(message)

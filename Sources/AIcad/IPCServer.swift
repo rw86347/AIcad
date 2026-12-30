@@ -285,6 +285,8 @@ enum IPCRouter {
             return await listTabs()
         case ("POST", "/tabs"):
             return await createTab(request)
+        case ("POST", "/actions"):
+            return await executeActions(request)
         case ("POST", "/tabs/select"):
             return await selectTab(request)
         case ("POST", "/tabs/rename"):
@@ -347,7 +349,8 @@ enum IPCRouter {
             "activeTabName": store.activeTabName,
             "activeTabSlug": store.activeTabSlug,
             "activeTabID": store.activeTabID.uuidString,
-            "tabCount": store.tabs.count
+            "tabCount": store.tabs.count,
+            "recentProjects": store.recentProjects
         ]
         if let stats = store.stats {
             obj["sizeX"] = stats.sizeX
@@ -739,6 +742,43 @@ enum IPCRouter {
         return await MainActor.run {
             var obj = statusObject(store)
             obj["tab"] = store.tabSummaries().first { ($0["id"] as? String) == created.id.uuidString } ?? NSNull()
+            obj["tabs"] = store.tabSummaries()
+            return .json(obj)
+        }
+    }
+
+    /// Executes create_tab actions locally through the same path as Grok replies.
+    private static func executeActions(_ request: IPCRequest) async -> IPCResponse {
+        guard let body = jsonBody(request), let actions = body["actions"] as? [[String: Any]], !actions.isEmpty else {
+            return .error("Body must be JSON with a nonempty actions array", status: 400)
+        }
+        guard let store = await MainActor.run(body: { store() }) else { return .error("AIcad store is not ready", status: 500) }
+        let busy = await MainActor.run { store.isBusy }
+        if busy { return .error("AIcad is busy", status: 409) }
+        let tick = String(repeating: String(UnicodeScalar(96)), count: 3)
+        var blocks: [String] = []
+        for action in actions {
+            guard let data = try? JSONSerialization.data(withJSONObject: action, options: [.sortedKeys]),
+                  let text = String(data: data, encoding: .utf8) else {
+                return .error("Could not encode action", status: 400)
+            }
+            blocks.append(tick + "aicad-action" + String(UnicodeScalar(10)) + text + String(UnicodeScalar(10)) + tick)
+        }
+        let reply = blocks.joined(separator: String(UnicodeScalar(10)))
+        let parsed = AIcadActionParser.parse(from: reply)
+        guard parsed.count == actions.count, parsed.allSatisfy({ $0.action == "create_tab" }) else {
+            return .error("/actions accepts create_tab actions", status: 400)
+        }
+        await MainActor.run { store.isSending = true }
+        await store.executeTabActions(in: reply, postMessage: (body["postMessage"] as? Bool) ?? false)
+        return await MainActor.run {
+            store.isSending = false
+            let errors = store.tabs.compactMap { tab -> String? in
+                store.tabRuntime[tab.id]?.compileError.map { tab.name + ": " + $0 }
+            }
+            var obj = statusObject(store)
+            obj["ok"] = errors.isEmpty
+            obj["errors"] = errors
             obj["tabs"] = store.tabSummaries()
             return .json(obj)
         }

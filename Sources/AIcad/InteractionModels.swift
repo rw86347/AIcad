@@ -229,6 +229,10 @@ struct AIcadAction: Equatable {
     var y: Double? = nil
     var z: Double? = nil
     var snap_to_surface: Bool? = nil
+    /// create_tab fields.
+    var name: String? = nil
+    var scad: String? = nil
+    var select: Bool? = nil
 
     // MARK: - Laser dot proposals
 
@@ -285,6 +289,14 @@ struct AIcadAction: Equatable {
             }
             text += " " + (note ?? "Drag it into position to adjust the placement.")
             return text
+        case "create_tab":
+            guard let tabName = AIcadAction.cleaned(name) ?? AIcadAction.cleaned(tab) else {
+                return "I couldn't create a tab because I didn't provide a tab name."
+            }
+            let mode = select == false ? " in the background" : ""
+            let text = "I prepared the \(tabName) tab\(mode)."
+            if let note { return text + " " + note }
+            return text
         case "ask_question":
             return note ?? "I need a little more information before continuing. Could you clarify what you'd like me to do?"
         case "confirm_result":
@@ -325,10 +337,97 @@ enum AIcadActionParser {
         let blocks = GrokService.fencedBlocks(in: text)
         var actions: [AIcadAction] = []
         for block in blocks where block.language.lowercased() == "aicad-action" {
-            let body = block.body.trimmingCharacters(in: .whitespacesAndNewlines)
-            guard let data = body.data(using: .utf8),
-                  let json = try? JSONSerialization.jsonObject(with: data) as? [String: Any],
-                  let action = json["action"] as? String else { continue }
+            for json in actionObjects(in: block.body) {
+                if let parsed = parseObject(json) { actions.append(parsed) }
+            }
+        }
+        return actions
+    }
+
+    /// Escapes literal control characters inside JSON strings, which some models emit for multiline code.
+    private static func escapingControlCharacters(_ text: String) -> String {
+        var out = ""
+        var inString = false
+        var escaped = false
+        for ch in text.unicodeScalars {
+            if inString {
+                if escaped {
+                    escaped = false
+                } else if ch == "\\" {
+                    escaped = true
+                } else if ch == "\"" {
+                    inString = false
+                } else if ch == "\n" {
+                    out += "\\n"
+                    continue
+                } else if ch == "\r" {
+                    out += "\\r"
+                    continue
+                } else if ch == "\t" {
+                    out += "\\t"
+                    continue
+                }
+            } else if ch == "\"" {
+                inString = true
+            }
+            out.unicodeScalars.append(ch)
+        }
+        return out
+    }
+
+    /// Accepts one JSON object, an array of objects, or several consecutive objects in one block.
+    private static func actionObjects(in body: String) -> [[String: Any]] {
+        let text = body.trimmingCharacters(in: .whitespacesAndNewlines)
+        func decode(_ value: String) -> Any? {
+            guard let data = value.data(using: .utf8) else { return nil }
+            return try? JSONSerialization.jsonObject(with: data)
+        }
+        func flatten(_ value: Any?) -> [[String: Any]] {
+            if let dict = value as? [String: Any] {
+                if dict["action"] == nil, let nested = dict["actions"] as? [Any] {
+                    return nested.compactMap { $0 as? [String: Any] }
+                }
+                return [dict]
+            }
+            if let array = value as? [Any] {
+                return array.compactMap { $0 as? [String: Any] }
+            }
+            return []
+        }
+        if let value = decode(text) { return flatten(value) }
+        let repaired = escapingControlCharacters(text)
+        if let value = decode(repaired) { return flatten(value) }
+
+        // Several consecutive JSON objects.
+        var result: [[String: Any]] = []
+        var depth = 0
+        var inString = false
+        var escaped = false
+        var current = ""
+        for ch in repaired {
+            if depth == 0 && ch != "{" && ch != "[" { continue }
+            current.append(ch)
+            if inString {
+                if escaped { escaped = false }
+                else if ch == "\\" { escaped = true }
+                else if ch == "\"" { inString = false }
+            } else if ch == "\"" {
+                inString = true
+            } else if ch == "{" || ch == "[" {
+                depth += 1
+            } else if ch == "}" || ch == "]" {
+                depth -= 1
+                if depth == 0 {
+                    result.append(contentsOf: flatten(decode(current)))
+                    current = ""
+                }
+            }
+        }
+        return result
+    }
+
+    private static func parseObject(_ json: [String: Any]) -> AIcadAction? {
+            guard let action = json["action"] as? String else { return nil }
             var parsed = AIcadAction(
                 action: action.trimmingCharacters(in: .whitespacesAndNewlines).lowercased(),
                 label: json["label"] as? String,
@@ -362,9 +461,30 @@ enum AIcadActionParser {
                     }
                 }
             }
-            actions.append(parsed)
-        }
-        return actions
+            parsed.name = AIcadAction.cleaned(json["name"] as? String)
+            parsed.scad = (json["scad"] as? String) ?? (json["scadCode"] as? String)
+            if parsed.action == "create_tab" {
+                if parsed.name == nil { parsed.name = AIcadAction.cleaned(parsed.tab) }
+                if parsed.scad == nil {
+                    if let lines = json["scad"] as? [String] {
+                        parsed.scad = lines.joined(separator: "\n")
+                    } else if let code = json["code"] as? String {
+                        parsed.scad = code
+                    }
+                }
+            }
+            if let select = json["select"] {
+                if AIcadAction.isBoolean(select), let n = select as? NSNumber {
+                    parsed.select = n.boolValue
+                } else if let value = select as? String {
+                    switch value.trimmingCharacters(in: .whitespacesAndNewlines).lowercased() {
+                    case "true": parsed.select = true
+                    case "false": parsed.select = false
+                    default: break
+                    }
+                }
+            }
+            return parsed
     }
 
     static func fallbackMessage(for actions: [AIcadAction], appliedCode: Bool = false, resolvedPin: PinPoint? = nil) -> String {
