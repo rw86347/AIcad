@@ -281,6 +281,10 @@ enum IPCRouter {
             return await jumpHistory(request)
         case ("POST", "/pins/clear"):
             return await clearPins()
+        case ("GET", "/features"):
+            return await featuresEndpoint()
+        case ("POST", "/analyze/contact"):
+            return await analyzeContactEndpoint(request)
         case ("GET", "/tabs"):
             return await listTabs()
         case ("POST", "/tabs"):
@@ -705,6 +709,102 @@ enum IPCRouter {
         }
     }
 
+
+    // MARK: - Mesh features and contact analysis
+
+    private static func featuresEndpoint() async -> IPCResponse {
+        guard let store = await MainActor.run(body: { store() }) else { return .error("AIcad store is not ready", status: 500) }
+        await store.prepareAllTabFeatures()
+        return await MainActor.run {
+            var tabsOut: [[String: Any]] = []
+            for tab in store.tabs {
+                var entry: [String: Any] = ["name": tab.name, "slug": tab.slug, "active": tab.id == store.activeTabID]
+                if let m = store.cachedMesh(forTab: tab.id), !m.triangles.isEmpty {
+                    let summary = store.features(forTab: tab.id, mesh: m)
+                    for (k, v) in summary.jsonObject() { entry[k] = v }
+                    entry["text"] = summary.contextText(tabName: tab.name)
+                } else {
+                    entry["features"] = []
+                    entry["note"] = "Tab has no rendered geometry"
+                }
+                tabsOut.append(entry)
+            }
+            let active = tabsOut.first { ($0["active"] as? Bool) == true } ?? [:]
+            return .json(["ok": true, "activeTab": active, "tabs": tabsOut])
+        }
+    }
+
+    private static func arr3(_ p: SIMD3<Double>) -> [Double] { [p.x, p.y, p.z].map { ($0 * 10000).rounded() / 10000 } }
+
+    private static func analysisVector3(_ value: Any?) -> SIMD3<Double>? {
+        guard let arr = value as? [Any], arr.count >= 3 else { return nil }
+        let nums = arr.prefix(3).compactMap { ($0 as? NSNumber)?.doubleValue }
+        guard nums.count == 3 else { return nil }
+        return SIMD3(nums[0], nums[1], nums[2])
+    }
+
+    private static func analyzeContactEndpoint(_ request: IPCRequest) async -> IPCResponse {
+        let body = jsonBody(request) ?? [:]
+        guard let store = await MainActor.run(body: { store() }) else { return .error("AIcad store is not ready", status: 500) }
+        struct Inputs {
+            var meshA: STLMesh
+            var meshB: STLMesh
+            var idA: UUID
+            var idB: UUID
+            var nameA: String
+            var nameB: String
+            var placement: MeshPlacement
+        }
+        let tabAKey = (body["tabA"] as? String) ?? (body["a"] as? String)
+        let tabBKey = (body["tabB"] as? String) ?? (body["b"] as? String) ?? (body["tab"] as? String)
+        let prepared: (Inputs?, IPCResponse?) = await {
+            await store.prepareAllTabFeatures()
+            return await MainActor.run { () -> (Inputs?, IPCResponse?) in
+                let tabA: ProjectTab?
+                if let tabAKey { tabA = store.findTab(tabAKey) } else { tabA = store.activeTab }
+                guard let a = tabA else { return (nil, .error("Unknown tabA", status: 404)) }
+                let tabB: ProjectTab?
+                if let tabBKey {
+                    tabB = store.findTab(tabBKey)
+                } else if let overlay = store.overlay {
+                    tabB = store.tabs.first { $0.id == overlay.tabID }
+                } else {
+                    tabB = nil
+                }
+                guard let b = tabB else { return (nil, .error("No overlay is active; specify tabB (and optionally tabA).", status: 409)) }
+                guard let meshA = store.cachedMesh(forTab: a.id), let meshB = store.cachedMesh(forTab: b.id) else {
+                    return (nil, .error("Both tabs need rendered geometry", status: 422))
+                }
+                var placement = MeshPlacement.identity
+                if tabBKey == nil, let overlay = store.overlay, overlay.tabID == b.id {
+                    placement = MeshPlacement(overlay: overlay)
+                }
+                if let t = analysisVector3(body["translate"]) { placement.translate = t }
+                if let r = analysisVector3(body["rotate"]) { placement.rotateDeg = r }
+                if let s = (body["scale"] as? NSNumber)?.doubleValue, s > 0 { placement.scale = s }
+                return (Inputs(meshA: meshA, meshB: meshB, idA: a.id, idB: b.id, nameA: a.name, nameB: b.name, placement: placement), nil)
+            }
+        }()
+        guard let inputs = prepared.0 else { return prepared.1 ?? .error("Could not analyze contact", status: 500) }
+        let report = await Task.detached(priority: .userInitiated) {
+            MeshContactAnalyzer.analyze(meshA: inputs.meshA, meshB: inputs.meshB, placementB: inputs.placement, nameA: inputs.nameA, nameB: inputs.nameB)
+        }.value
+        return await MainActor.run {
+            let placement = inputs.placement
+            let baseFeatures = store.features(forTab: inputs.idA, mesh: inputs.meshA)
+            let otherFeatures = store.features(forTab: inputs.idB, mesh: inputs.meshB).transformed(by: placement)
+            let baseSide = baseFeatures.filtered(faceNormal: report.matingNormal)
+            let otherSide = otherFeatures.filtered(faceNormal: -report.matingNormal)
+            var obj: [String: Any] = ["ok": true]
+            obj["contact"] = report.jsonObject()
+            obj["matingFaceA"] = ["tab": inputs.nameA, "facing": arr3(report.matingNormal), "features": baseSide.jsonObject()]
+            obj["matingFaceB"] = ["tab": inputs.nameB, "facing": arr3(-report.matingNormal), "features": otherSide.jsonObject(), "coordinateSystem": "\(inputs.nameA) coordinates (placement applied)"]
+            obj["allFeaturesA"] = baseFeatures.jsonObject()
+            obj["allFeaturesB"] = otherFeatures.jsonObject()
+            obj["text"] = store.matingAnalysisText(report: report, baseTabID: inputs.idA, baseMesh: inputs.meshA, otherTabID: inputs.idB, otherMesh: inputs.meshB, placement: placement)
+            return .json(obj)
+        }
+    }
 
     private static func listTabs() async -> IPCResponse {
         await MainActor.run {

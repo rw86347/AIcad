@@ -46,6 +46,13 @@ final class CADStore: ObservableObject {
     @Published var overlay: OverlayState?
     var overlayMeshSource: STLMesh?
     @Published var overlayRevision = 0
+    /// Live touch/contact report between the active tab and the overlay.
+    @Published var overlayContact: MeshContactReport?
+    var overlayContactKey: String?
+    var overlayContactRunning = false
+    var overlayContactPending = false
+    /// Detected holes/bores/bosses per tab.
+    var featureCache: [UUID: TabFeatureCacheEntry] = [:]
     @Published var overlayPrompt: String?
     /// When true, dragging in the viewport moves the overlay instead of orbiting the camera.
     @Published var moveOverlayMode = false
@@ -721,6 +728,8 @@ final class CADStore: ObservableObject {
             statusText = "Rendered \(result.mesh.triangleCount) triangles in \(stats?.durationText ?? "") (\(backend))"
             markRendered()
             flushActiveTab()
+            scheduleFeatureAnalysis(tabID: renderedTabID, mesh: result.mesh)
+            scheduleOverlayContactAnalysis()
         } catch {
             guard generation == renderGeneration, renderedTabID == activeTabID else { return }
             if case OpenSCADError.cancelled = error {

@@ -62,6 +62,21 @@ struct OverlayPlacementBar: View {
                     .frame(width: 13, height: 13)
                 Text("Overlay: \(overlay.tabName)")
                     .font(.callout.weight(.semibold))
+                if let contact = store.overlayContact {
+                    Text(contact.hudLabel)
+                        .font(.caption.weight(.bold))
+                        .padding(.horizontal, 9)
+                        .padding(.vertical, 3)
+                        .foregroundStyle(Color.white)
+                        .background(contactPillColor(contact.status), in: Capsule())
+                        .help(contact.summaryLine)
+                        .accessibilityLabel("Contact status")
+                        .accessibilityValue(contact.hudLabel)
+                } else {
+                    Text("Checking contact…")
+                        .font(.caption)
+                        .foregroundStyle(.secondary)
+                }
                 Menu {
                     ForEach(OverlayColor.all, id: \.self) { color in
                         Button(color.capitalized) { store.setOverlayColor(color) }
@@ -178,5 +193,13 @@ struct OverlayPlacementBar: View {
         }
         .opacity(locked ? 0.5 : 1)
         .help(locked ? label + " is locked. Unlock it to move along this axis." : "Adjust " + label)
+    }
+}
+
+func contactPillColor(_ status: MeshContactStatus) -> Color {
+    switch status {
+    case .touching: return Color.green
+    case .separated: return Color.blue
+    case .intersecting: return Color.red
     }
 }

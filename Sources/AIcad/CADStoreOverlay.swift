@@ -90,6 +90,7 @@ extension CADStore {
         )
         runtime.renderedPartsRevision = partsRevision
         tabRuntime[id] = runtime
+        scheduleFeatureAnalysis(tabID: id, mesh: result.mesh)
         if let i = tabs.firstIndex(where: { $0.id == id }), let st = runtime.stats {
             tabs[i].lastStats = RenderStatsSnapshot(st)
         }
@@ -134,6 +135,7 @@ extension CADStore {
         overlay = state
         overlayRevision += 1
         overlayPrompt = prompt
+        scheduleOverlayContactAnalysis()
         statusText = "Overlaying \(tab.name) in \(state.color). Turn on Move Overlay (hand) to drag it, then Send Placement to AI."
         if ringBell { SoundNotifier.ring() }
         return true
@@ -153,6 +155,8 @@ extension CADStore {
         overlayPrompt = nil
         moveOverlayMode = false
         overlayRevision += 1
+        overlayContact = nil
+        overlayContactKey = nil
         statusText = "Overlay cleared"
     }
 
@@ -162,6 +166,7 @@ extension CADStore {
         if !(state.scale > 0.001) { state.scale = 0.001 }
         overlay = state
         overlayRevision += 1
+        scheduleOverlayContactAnalysis()
     }
 
     func nudgeOverlay(dx: Double = 0, dy: Double = 0, dz: Double = 0) {
@@ -187,7 +192,11 @@ extension CADStore {
     func sendOverlayPlacement(instruction: String? = nil, operation: String? = nil) async {
         guard let state = overlay else { return }
         guard !isSending else { return }
-        messages.append(ChatMessage(role: .user, text: state.placementMessage(instruction: instruction, operation: operation)))
+        var text = state.placementMessage(instruction: instruction, operation: operation)
+        if let analysis = overlayMatingAnalysisText() {
+            text += "\n\n" + analysis
+        }
+        messages.append(ChatMessage(role: .user, text: text))
         moveOverlayMode = false
         await askGrok()
     }
@@ -200,7 +209,7 @@ extension CADStore {
         Current overlay placement: \(state.callText)
         If the user refers to "this placement" or sends an overlay placement, use exactly that transform.
         To save a mating or combination, use create_tab for a separate Assembly tab. Do not overwrite the single-part source tabs.
-        """
+        """ + (overlayMatingAnalysisText().map { "\n" + $0 } ?? "")
     }
 }
 

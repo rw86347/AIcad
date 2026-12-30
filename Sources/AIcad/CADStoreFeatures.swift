@@ -318,6 +318,7 @@ extension CADStore {
             parts.append("A laser dot is currently being positioned but has not been confirmed with Done yet; wait for the confirmed coordinates.")
         }
         parts.append(otherTabsContextText())
+        if let featureText = featuresContextText() { parts.append(featureText) }
         if let overlayText = overlayContextText() { parts.append(overlayText) }
         return parts.isEmpty ? nil : parts.joined(separator: "\n\n")
     }
