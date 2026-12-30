@@ -3,7 +3,9 @@ import AppKit
 import UniformTypeIdentifiers
 
 extension CADStore {
-    static let importableExtensions: Set<String> = ["stl", "3mf", "off", "amf", "svg", "dxf", "obj"]
+    static let importableExtensions: Set<String> = ["stl", "3mf", "off", "amf", "svg", "dxf", "obj", "ply", "usdz", "usd", "usda", "usdc", "glb", "gltf"]
+    /// Formats converted to binary STL on import (scanner and interchange meshes).
+    static let convertedExtensions: Set<String> = ["obj", "ply", "usdz", "usd", "usda", "usdc", "glb", "gltf"]
 
     // MARK: - Project directory and assets
 
@@ -104,6 +106,8 @@ extension CADStore {
         awaitingPin = false
         pinPlacementMode = false
         pinPrompt = nil
+        pendingPin = nil
+        pendingPinRevision += 1
         pinRevision += 1
         project.isDirty = true
         statusText = "\(label): \(entry.summary)"
@@ -133,7 +137,15 @@ extension CADStore {
         panel.canChooseDirectories = false
         panel.allowsMultipleSelection = false
         panel.allowsOtherFileTypes = true
-        panel.allowedContentTypes = Self.importableExtensions.compactMap { UTType(filenameExtension: $0) }
+        var types = Self.importableExtensions.compactMap { UTType(filenameExtension: $0) }
+        // Make sure every supported extension is selectable even if macOS has no declared UTType for it.
+        for ext in Self.importableExtensions.sorted() {
+            if let t = UTType(filenameExtension: ext, conformingTo: .data) ?? UTType(filenameExtension: ext), !types.contains(t) {
+                types.append(t)
+            }
+        }
+        panel.allowedContentTypes = types.isEmpty ? [.data] : types
+        panel.allowsOtherFileTypes = false
         guard panel.runModal() == .OK, let url = panel.url else { return }
         Task { await importModel(from: url) }
     }
@@ -142,7 +154,7 @@ extension CADStore {
     func importModel(from source: URL) async -> ImportedAssetInfo? {
         let ext = source.pathExtension.lowercased()
         guard Self.importableExtensions.contains(ext) else {
-            chatError = "Unsupported model format: .\(ext). Use STL, 3MF, OFF, AMF, SVG, DXF, or OBJ."
+            chatError = "Unsupported model format: .\(ext). Use STL, 3MF, OFF, AMF, SVG, DXF, OBJ, PLY, USDZ, GLB, or glTF."
             return nil
         }
         beginStage("Importing \(source.lastPathComponent)…")
@@ -170,11 +182,20 @@ extension CADStore {
         var meshData: Data?
 
         do {
-            if ext == "obj" {
-                let text = try String(contentsOf: source, encoding: .utf8)
-                meshData = try OBJConverter.binarySTL(fromOBJ: text)
+            if Self.convertedExtensions.contains(ext) {
+                switch ext {
+                case "obj":
+                    let text = try String(contentsOf: source, encoding: .utf8)
+                    meshData = try OBJConverter.binarySTL(fromOBJ: text)
+                case "ply":
+                    meshData = try PLYConverter.binarySTL(fromPLY: try Data(contentsOf: source))
+                case "glb", "gltf":
+                    meshData = try GLTFConverter.binarySTL(fromGLTF: source)
+                default:
+                    meshData = try USDZConverter.binarySTL(fromUSD: source)
+                }
                 storedName += ".stl"
-                let originalCopy = assets.appendingPathComponent(String(safeBase) + ".obj")
+                let originalCopy = assets.appendingPathComponent(String(safeBase) + "." + ext)
                 if source.standardizedFileURL != originalCopy.standardizedFileURL {
                     if fm.fileExists(atPath: originalCopy.path) { try? fm.removeItem(at: originalCopy) }
                     try? fm.copyItem(at: source, to: originalCopy)
@@ -292,7 +313,11 @@ extension CADStore {
             }
             parts.append("Laser dots placed by the user on the 3D model (OpenSCAD millimeters):\n" + lines.joined(separator: "\n"))
         }
+        if pendingPin != nil {
+            parts.append("A laser dot is currently being positioned but has not been confirmed with Done yet; wait for the confirmed coordinates.")
+        }
         parts.append(otherTabsContextText())
+        if let overlayText = overlayContextText() { parts.append(overlayText) }
         return parts.isEmpty ? nil : parts.joined(separator: "\n\n")
     }
 
@@ -305,6 +330,8 @@ extension CADStore {
 
     func beginManualPinMode() {
         pinPlacementMode.toggle()
+        pendingPin = nil
+        pendingPinRevision += 1
         if pinPlacementMode {
             if !awaitingPin {
                 laserColor = manualLaserChoice ?? LaserColor.nextAutomatic(for: pins)
@@ -328,6 +355,8 @@ extension CADStore {
 
     func cancelPinMode() {
         let wasAwaiting = awaitingPin
+        pendingPin = nil
+        pendingPinRevision += 1
         awaitingPin = false
         pinPlacementMode = false
         pinPrompt = nil
@@ -371,17 +400,11 @@ extension CADStore {
         return pin
     }
 
-    /// Called by the viewport when the user clicks the model while in pin mode.
+    /// Called by the viewport when the user clicks or drags on the model while in pin mode.
+    /// Places a live pending laser dot (or moves it); it is only committed when the user clicks Done ✓ or presses Return.
     func handleViewportPin(openSCAD point: SIMD3<Double>, normal: SIMD3<Double>) {
         guard pinPlacementMode || awaitingPin else { return }
-        Task {
-            await placePin(
-                label: pendingPinLabel,
-                x: point.x, y: point.y, z: point.z,
-                normalX: normal.x, normalY: normal.y, normalZ: normal.z,
-                sendToGrok: awaitingPin
-            )
-        }
+        setPendingPin(openSCAD: point, normal: normal)
     }
 
     private func f2(_ v: Double) -> String { String(format: "%.2f", v) }
@@ -393,6 +416,8 @@ extension CADStore {
         if let pin = actions.first(where: { $0.action == "request_pin" }) {
             awaitingPin = true
             pinPlacementMode = true
+            pendingPin = nil
+            pendingPinRevision += 1
             pendingPinLabel = pin.label
             laserColor = LaserColor.normalize(pin.color)
             pinPrompt = pin.prompt ?? "Click on the 3D model."
@@ -400,6 +425,10 @@ extension CADStore {
             statusText = "Waiting for a \(laserColor) laser dot: \(pinPrompt ?? "")"
             SoundNotifier.ring()
             return true
+        }
+        if actions.contains(where: { $0.action == "overlay_tab" }) {
+            Task { await handleOverlayActions(in: replyText) }
+            return false
         }
         if actions.contains(where: { $0.action == "ask_question" }) || (!appliedCode && actions.isEmpty) {
             awaitingConfirmation = false
@@ -411,6 +440,21 @@ extension CADStore {
             SoundNotifier.ring()
         }
         return false
+    }
+
+    func handleOverlayActions(in replyText: String) async {
+        guard let action = AIcadActionParser.parse(from: replyText).first(where: { $0.action == "overlay_tab" }),
+              let tab = action.tab else { return }
+        await activateOverlay(
+            tabKey: tab,
+            color: action.color,
+            opacity: action.opacity,
+            translate: action.translate,
+            rotate: action.rotate,
+            scale: action.scale,
+            prompt: action.prompt,
+            ringBell: true
+        )
     }
 }
 

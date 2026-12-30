@@ -49,7 +49,7 @@ struct ContentView: View {
                 } label: {
                     Label("Import Model…", systemImage: "square.and.arrow.down.on.square")
                 }
-                .help("Import STL, 3MF, OFF, AMF, SVG, DXF, or OBJ")
+                .help("Import STL, 3MF, OFF, AMF, SVG, DXF, OBJ, PLY, USDZ, GLB, or glTF")
 
                 Button {
                     store.undo()

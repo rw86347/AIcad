@@ -37,27 +37,17 @@ struct Viewport3DView: View {
                 .frame(maxWidth: .infinity, maxHeight: .infinity)
             }
 
-            if store.pinPlacementMode || store.awaitingPin {
-                VStack {
-                    Spacer()
-                    HStack(spacing: 10) {
-                        Circle()
-                            .fill(LaserColor.swiftUI(store.laserColor))
-                            .frame(width: 14, height: 14)
-                            .shadow(color: LaserColor.swiftUI(store.laserColor), radius: 5)
-                        Text("Place \(LaserColor.title(store.laserColor)) Laser Dot: \(store.pinPrompt ?? "Click on the 3D model.")")
-                            .font(.callout.weight(.semibold))
-                        Button("Cancel") { store.cancelPinMode() }
-                            .controlSize(.small)
-                    }
-                    .padding(.horizontal, 14)
-                    .padding(.vertical, 10)
-                    .background(.regularMaterial, in: Capsule())
-                    .overlay(Capsule().stroke(LaserColor.swiftUI(store.laserColor), lineWidth: 2))
-                    .padding(.bottom, 68)
+            VStack(spacing: 8) {
+                Spacer()
+                if let overlay = store.overlay {
+                    OverlayPlacementBar(overlay: overlay)
                 }
-                .frame(maxWidth: .infinity, maxHeight: .infinity)
+                if store.isPinModeActive {
+                    pendingPinBanner
+                }
             }
+            .padding(.bottom, 64)
+            .frame(maxWidth: .infinity, maxHeight: .infinity)
         }
         .onDrop(of: [.fileURL], isTargeted: nil) { providers in
             guard let provider = providers.first else { return false }
@@ -69,6 +59,41 @@ struct Viewport3DView: View {
             }
             return true
         }
+    }
+
+
+    private var pendingPinBanner: some View {
+        HStack(spacing: 10) {
+            Circle()
+                .fill(LaserColor.swiftUI(store.pendingPin?.color ?? store.laserColor))
+                .frame(width: 14, height: 14)
+                .shadow(color: LaserColor.swiftUI(store.pendingPin?.color ?? store.laserColor), radius: 5)
+            if let pending = store.pendingPin {
+                Text("\(LaserColor.title(pending.color)) laser dot at")
+                    .font(.callout.weight(.semibold))
+                Text(pending.coordinateText)
+                    .font(.system(.callout, design: .monospaced).weight(.semibold))
+                Text("Drag the dot or click elsewhere to move it")
+                    .font(.caption)
+                    .foregroundStyle(.secondary)
+                Button("Done ✓") {
+                    Task { await store.confirmPendingPin() }
+                }
+                .controlSize(.small)
+                .buttonStyle(.borderedProminent)
+                Button("Cancel") { store.cancelPinMode() }
+                    .controlSize(.small)
+            } else {
+                Text("Place \(LaserColor.title(store.laserColor)) Laser Dot: \(store.pinPrompt ?? "Click on the 3D model.") Then move it and click Done ✓.")
+                    .font(.callout.weight(.semibold))
+                Button("Cancel") { store.cancelPinMode() }
+                    .controlSize(.small)
+            }
+        }
+        .padding(.horizontal, 14)
+        .padding(.vertical, 10)
+        .background(.regularMaterial, in: Capsule())
+        .overlay(Capsule().stroke(LaserColor.swiftUI(store.pendingPin?.color ?? store.laserColor), lineWidth: 2))
     }
 
     private var hud: some View {
@@ -98,6 +123,7 @@ struct Viewport3DView: View {
                 .tint(store.pinPlacementMode ? LaserColor.swiftUI(store.laserColor) : nil)
                 .help("Place a laser dot on the model")
                 LaserColorMenu()
+                OverlayTabMenu()
                 Button {
                     store.clearPins()
                 } label: {
@@ -163,9 +189,23 @@ struct SceneKitContainer: NSViewRepresentable {
         }
         if coordinator.pinRevision != store.pinRevision {
             coordinator.pinRevision = store.pinRevision
-            coordinator.showPins(store.pins, placement: store.placement)
+            coordinator.showPins(store.pins, pending: store.pendingPin, placement: store.placement)
+            coordinator.pendingPinRevision = store.pendingPinRevision
         }
-        (view as? AIcadSCNView)?.store = store
+        if coordinator.overlayRevision != store.overlayRevision || coordinator.overlayGeometryRevision != store.geometryRevision || coordinator.pinRevision == -1 {
+            coordinator.overlayRevision = store.overlayRevision
+            coordinator.overlayGeometryRevision = store.geometryRevision
+            coordinator.showOverlay(store.overlay, mesh: store.overlayMeshSource, placement: store.placement)
+        }
+        if coordinator.pendingPinRevision != store.pendingPinRevision {
+            coordinator.pendingPinRevision = store.pendingPinRevision
+            coordinator.showPins(store.pins, pending: store.pendingPin, placement: store.placement)
+        }
+        if let scn = view as? AIcadSCNView {
+            scn.store = store
+            // While Move Overlay is on, left-drag moves the overlay instead of orbiting.
+            scn.allowsCameraControl = !(store.overlay != nil && store.moveOverlayMode)
+        }
         if coordinator.cameraResetToken != store.cameraResetToken {
             coordinator.cameraResetToken = store.cameraResetToken
             coordinator.frameModel(in: view)
@@ -237,8 +277,40 @@ struct SceneKitContainer: NSViewRepresentable {
 
         var displayedMesh: STLMesh?
 
-        func showPins(_ pins: [PinPoint], placement: ModelCoordinates.Placement) {
+        var overlayRevision = -1
+        var overlayGeometryRevision = -1
+        var pendingPinRevision = -1
+        let overlayNode = SCNNode()
+
+        func showOverlay(_ overlay: OverlayState?, mesh: STLMesh?, placement: ModelCoordinates.Placement) {
+            if overlayNode.parent == nil {
+                overlayNode.name = "overlayRoot"
+                zUpRoot.addChildNode(overlayNode)
+            }
+            overlayNode.childNodes.forEach { $0.removeFromParentNode() }
+            guard let overlay, let mesh else { return }
+            let geometry = STLParser.makeGeometry(from: mesh)
+            geometry.materials = [OverlayGeometry.material(color: overlay.color, opacity: overlay.opacity)]
+            let node = SCNNode(geometry: geometry)
+            node.name = "overlay"
+            node.renderingOrder = 10
+            node.transform = OverlayGeometry.sceneTransform(overlay: overlay, overlayMesh: mesh, activePlacement: placement)
+            overlayNode.addChildNode(node)
+        }
+
+        func showPins(_ pins: [PinPoint], pending: PinPoint? = nil, placement: ModelCoordinates.Placement) {
             pinsNode.childNodes.forEach { $0.removeFromParentNode() }
+            if let pending {
+                let node = LaserDotRenderer.makeNode(for: pending, placement: placement, modelRadius: modelRadius, mesh: displayedMesh)
+                node.name = "pendingLaser"
+                // Pending dots pulse so it is clear they are not confirmed yet.
+                let pulse = SCNAction.sequence([
+                    SCNAction.scale(to: 1.35, duration: 0.55),
+                    SCNAction.scale(to: 1.0, duration: 0.55)
+                ])
+                node.runAction(SCNAction.repeatForever(pulse))
+                pinsNode.addChildNode(node)
+            }
             for pin in pins {
                 pinsNode.addChildNode(LaserDotRenderer.makeNode(
                     for: pin,
@@ -407,32 +479,101 @@ struct SceneKitContainer: NSViewRepresentable {
 final class AIcadSCNView: SCNView {
     weak var store: CADStore?
     private var downPoint: NSPoint?
+    /// True while a left-drag is sliding the pending laser dot across the surface.
+    private var draggingPendingPin = false
+    private var draggingOverlay = false
+    var overlayDragLast: NSPoint?
+    var overlayDragVertical = false
+    var overlayDragPlanePoint: SIMD3<Double>?
+    var overlayDragPlaneNormal = SIMD3<Double>(0, 1, 0)
+    var overlayDragLastHit: SIMD3<Double>?
+    private var keyMonitor: Any?
+
+    override var acceptsFirstResponder: Bool { true }
+
+    override func viewDidMoveToWindow() {
+        super.viewDidMoveToWindow()
+        if window != nil, keyMonitor == nil {
+            keyMonitor = NSEvent.addLocalMonitorForEvents(matching: .keyDown) { [weak self] event in
+                guard let self, let store = self.store, event.window === self.window else { return event }
+                // Don't steal keys while the user is typing in the chat or another text field.
+                if self.window?.firstResponder is NSTextView || self.window?.firstResponder is NSText { return event }
+                if event.keyCode == 36 || event.keyCode == 76 { // Return / keypad Enter
+                    if store.pendingPin != nil {
+                        Task { @MainActor in await store.confirmPendingPin() }
+                        return nil
+                    }
+                } else if event.keyCode == 53 { // Escape
+                    if store.pendingPin != nil {
+                        store.discardPendingPin()
+                        return nil
+                    }
+                    if store.isPinModeActive {
+                        store.cancelPinMode()
+                        return nil
+                    }
+                }
+                return event
+            }
+        } else if window == nil, let keyMonitor {
+            NSEvent.removeMonitor(keyMonitor)
+            self.keyMonitor = nil
+        }
+    }
 
     override func mouseDown(with event: NSEvent) {
-        downPoint = convert(event.locationInWindow, from: nil)
+        let p = convert(event.locationInWindow, from: nil)
+        downPoint = p
+        draggingPendingPin = false
+        draggingOverlay = false
+        if let store, store.overlay != nil, store.moveOverlayMode {
+            draggingOverlay = true
+            beginOverlayDrag(at: p, event: event, store: store)
+            return
+        }
+        if let store, store.isPinModeActive, let pending = store.pendingPin {
+            _ = pending
+            // Dragging that starts on the model slides the pending dot across the surface;
+            // dragging that starts on the background still orbits the camera, and scrolling zooms.
+            if modelHit(at: p, store: store) != nil {
+                draggingPendingPin = true
+                return
+            }
+        }
         super.mouseDown(with: event)
     }
 
+    override func mouseDragged(with event: NSEvent) {
+        let p = convert(event.locationInWindow, from: nil)
+        if draggingOverlay, let store {
+            continueOverlayDrag(at: p, store: store)
+            return
+        }
+        if draggingPendingPin, let store {
+            if let hit = modelHit(at: p, store: store) {
+                store.setPendingPin(openSCAD: hit.point, normal: hit.normal)
+            }
+            return
+        }
+        super.mouseDragged(with: event)
+    }
+
     override func mouseUp(with event: NSEvent) {
-        super.mouseUp(with: event)
         let up = convert(event.locationInWindow, from: nil)
+        let wasSpecial = draggingOverlay || draggingPendingPin
+        draggingOverlay = false
+        draggingPendingPin = false
+        if wasSpecial {
+            downPoint = nil
+            return
+        }
+        super.mouseUp(with: event)
         defer { downPoint = nil }
         guard let downPoint, hypot(up.x - downPoint.x, up.y - downPoint.y) < 4 else { return }
-        guard let store, store.pinPlacementMode || store.awaitingPin else { return }
-        let hits = hitTest(up, options: [
-            .searchMode: SCNHitTestSearchMode.all.rawValue,
-            .ignoreHiddenNodes: true
-        ])
-        guard let hit = hits.first(where: { $0.node.name == "model" }) else { return }
-        let local = hit.localCoordinates
-        let normal = hit.localNormal
-        let placement = store.placement
-        let point = ModelCoordinates.openSCADPoint(
-            fromGeometryLocal: SIMD3(Double(local.x), Double(local.y), Double(local.z)),
-            placement: placement
-        )
-        let n = ModelCoordinates.openSCADNormal(fromGeometryLocal: SIMD3(Double(normal.x), Double(normal.y), Double(normal.z)))
-        store.handleViewportPin(openSCAD: point, normal: n)
+        guard let store, store.isPinModeActive else { return }
+        // A click places the live pending dot, or moves it to the new spot. Nothing is sent until Done ✓.
+        guard let hit = modelHit(at: up, store: store) else { return }
+        store.setPendingPin(openSCAD: hit.point, normal: hit.normal)
     }
 
     override func draggingEntered(_ sender: NSDraggingInfo) -> NSDragOperation {

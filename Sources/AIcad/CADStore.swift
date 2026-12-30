@@ -38,6 +38,16 @@ final class CADStore: ObservableObject {
     @Published var pinPrompt: String?
     @Published var pendingPinLabel: String?
     @Published var laserColor: String = "red"
+    /// Laser dot placed on the model but not yet confirmed with Done ✓. Never sent to Grok until confirmed.
+    @Published var pendingPin: PinPoint?
+    @Published var pendingPinRevision = 0
+    /// Overlay of another tab shown translucently in the active viewport.
+    @Published var overlay: OverlayState?
+    var overlayMeshSource: STLMesh?
+    @Published var overlayRevision = 0
+    @Published var overlayPrompt: String?
+    /// When true, dragging in the viewport moves the overlay instead of orbiting the camera.
+    @Published var moveOverlayMode = false
     /// nil means manual laser dots auto-cycle through the palette.
     @Published var manualLaserChoice: String?
     @Published var awaitingConfirmation = false
@@ -102,6 +112,12 @@ final class CADStore: ObservableObject {
         pinPlacementMode = false
         pinPrompt = nil
         untitledDirectory = nil
+        pendingPin = nil
+        pendingPinRevision += 1
+        overlay = nil
+        overlayMeshSource = nil
+        overlayRevision += 1
+        moveOverlayMode = false
     }
 
     func openSCADFile() {
@@ -402,6 +418,7 @@ final class CADStore: ObservableObject {
             let reply = try await task.value
             let actions = AIcadActionParser.parse(from: reply.text)
             let wantsPin = actions.contains { $0.action == "request_pin" }
+            let wantsOverlay = actions.contains { $0.action == "overlay_tab" }
             let shown = AIcadActionParser.stripActions(from: reply.text)
             if let code = reply.scadCode, !wantsPin {
                 project.scadCode = code.hasSuffix("\n") ? code : code + "\n"
@@ -416,6 +433,9 @@ final class CADStore: ObservableObject {
                 if !cancelRequested {
                     awaitingConfirmation = true
                     SoundNotifier.ring()
+                }
+                if wantsOverlay, !cancelRequested {
+                    await handleOverlayActions(in: reply.text)
                 }
             } else {
                 messages.append(ChatMessage(role: .assistant, text: shown.isEmpty ? "(action requested)" : shown))
@@ -598,7 +618,9 @@ final class CADStore: ObservableObject {
                 sizeZ: Double(result.mesh.bounds.sizeZ),
                 triangleCount: result.mesh.triangleCount,
                 duration: result.duration,
-                format: result.mesh.format.rawValue
+                format: result.mesh.format.rawValue,
+                minX: Double(result.mesh.bounds.minX), minY: Double(result.mesh.bounds.minY), minZ: Double(result.mesh.bounds.minZ),
+                maxX: Double(result.mesh.bounds.maxX), maxY: Double(result.mesh.bounds.maxY), maxZ: Double(result.mesh.bounds.maxZ)
             )
             lastLog = result.log
             compileError = nil

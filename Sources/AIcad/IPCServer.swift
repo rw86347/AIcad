@@ -259,6 +259,16 @@ enum IPCRouter {
             return await importModel(request)
         case ("POST", "/pin"):
             return await pin(request)
+        case ("POST", "/pin/confirm"):
+            return await pinConfirm(request)
+        case ("POST", "/pin/cancel"):
+            return await pinCancelPending()
+        case ("POST", "/overlay"):
+            return await overlaySet(request)
+        case ("POST", "/overlay/clear"):
+            return await overlayClear()
+        case ("POST", "/overlay/send"):
+            return await overlaySend(request)
         case ("POST", "/undo"):
             return await stepHistory(undo: true)
         case ("POST", "/redo"):
@@ -321,6 +331,9 @@ enum IPCRouter {
             "pinPrompt": store.pinPrompt ?? NSNull(),
             "pinColor": store.laserColor,
             "pinPlacementMode": store.pinPlacementMode,
+            "pendingPin": store.pendingPin.map(pinObject) ?? NSNull(),
+            "overlay": store.overlay.map(overlayObject) ?? NSNull(),
+            "moveOverlayMode": store.moveOverlayMode,
             "awaitingConfirmation": store.awaitingConfirmation,
             "pins": store.pins.map(pinObject),
             "historyCount": store.historyCount,
@@ -422,6 +435,7 @@ enum IPCRouter {
         let ny = number(body["normalY"]) ?? 0
         let nz = number(body["normalZ"]) ?? 1
         let send = (body["sendToGrok"] as? Bool) ?? false
+        let pending = (body["pending"] as? Bool) ?? false
         var color: String? = nil
         if let raw = body["color"], !(raw is NSNull) {
             guard let value = raw as? String, LaserColor.isSupported(value) else {
@@ -432,12 +446,107 @@ enum IPCRouter {
         guard let store = await MainActor.run(body: { store() }) else {
             return .error("AIcad store is not ready", status: 500)
         }
+        if pending {
+            // Place a live pending dot without committing it, like a mouse click in laser dot mode.
+            return await MainActor.run {
+                if let color { store.laserColor = color }
+                if store.pendingPin == nil, let label, !label.isEmpty { store.pendingPinLabel = label }
+                if !store.isPinModeActive { store.pinPlacementMode = true }
+                store.setPendingPin(openSCAD: SIMD3(x, y, z), normal: SIMD3(nx, ny, nz), label: label, color: color)
+                var obj = statusObject(store)
+                obj["pending"] = true
+                return .json(obj)
+            }
+        }
         let placed = await store.placePin(label: label, x: x, y: y, z: z, normalX: nx, normalY: ny, normalZ: nz, sendToGrok: send, color: color)
         return await MainActor.run {
             var obj = statusObject(store)
             obj["pin"] = pinObject(placed)
             return .json(obj)
         }
+    }
+
+    static func overlayObject(_ o: OverlayState) -> [String: Any] {
+        [
+            "tabID": o.tabID.uuidString,
+            "tabName": o.tabName,
+            "tabSlug": o.tabSlug,
+            "color": o.color,
+            "opacity": o.opacity,
+            "translateX": o.translateX, "translateY": o.translateY, "translateZ": o.translateZ,
+            "rotateX": o.rotateX, "rotateY": o.rotateY, "rotateZ": o.rotateZ,
+            "scale": o.scale,
+            "transform": o.transformText,
+            "call": o.callText
+        ]
+    }
+
+    private static func vector3(_ value: Any?) -> [Double]? {
+        if let arr = value as? [Any] {
+            let nums = arr.compactMap { number($0) }
+            return nums.count == 3 ? nums : nil
+        }
+        if let d = number(value) { return [d, d, d] }
+        return nil
+    }
+
+    private static func pinConfirm(_ request: IPCRequest) async -> IPCResponse {
+        let body = jsonBody(request) ?? [:]
+        let force = body["sendToGrok"] as? Bool
+        guard let store = await MainActor.run(body: { store() }) else { return .error("AIcad store is not ready", status: 500) }
+        let hasPending = await MainActor.run { store.pendingPin != nil }
+        guard hasPending else { return .error("There is no pending laser dot to confirm", status: 409) }
+        await store.confirmPendingPin(sendToGrok: force)
+        return await MainActor.run { .json(statusObject(store)) }
+    }
+
+    private static func pinCancelPending() async -> IPCResponse {
+        await MainActor.run {
+            guard let store = store() else { return .error("AIcad store is not ready", status: 500) }
+            store.discardPendingPin()
+            return .json(statusObject(store))
+        }
+    }
+
+    private static func overlaySet(_ request: IPCRequest) async -> IPCResponse {
+        guard let body = jsonBody(request) else { return .error("Body must be JSON", status: 400) }
+        let key = (body["tab"] as? String) ?? (body["slug"] as? String) ?? (body["name"] as? String) ?? (body["id"] as? String)
+        guard let key else { return .error("Body must include \"tab\" (name, slug, or id)", status: 400) }
+        let color = body["color"] as? String
+        let opacity = number(body["opacity"])
+        let translate = vector3(body["translate"])
+        let rotate = vector3(body["rotate"])
+        let scale = number(body["scale"])
+        let move = body["moveMode"] as? Bool
+        guard let store = await MainActor.run(body: { store() }) else { return .error("AIcad store is not ready", status: 500) }
+        let ok = await store.activateOverlay(tabKey: key, color: color, opacity: opacity, translate: translate, rotate: rotate, scale: scale)
+        return await MainActor.run {
+            if ok, let move { store.moveOverlayMode = move }
+            var obj = statusObject(store)
+            obj["ok"] = ok
+            if !ok { obj["error"] = store.chatError ?? "Could not activate overlay" }
+            return .json(obj, status: ok ? 200 : 422)
+        }
+    }
+
+    private static func overlayClear() async -> IPCResponse {
+        await MainActor.run {
+            guard let store = store() else { return .error("AIcad store is not ready", status: 500) }
+            store.clearOverlay()
+            return .json(statusObject(store))
+        }
+    }
+
+    private static func overlaySend(_ request: IPCRequest) async -> IPCResponse {
+        let body = jsonBody(request) ?? [:]
+        let instruction = body["instruction"] as? String
+        let operation = (body["operation"] as? String)?.lowercased()
+        guard let store = await MainActor.run(body: { store() }) else { return .error("AIcad store is not ready", status: 500) }
+        let has = await MainActor.run { store.overlay != nil }
+        guard has else { return .error("No overlay is active", status: 409) }
+        await store.sendOverlayPlacement(instruction: instruction, operation: operation)
+        await waitUntilIdle()
+        return await MainActor.run { .json(statusObject(store)) }
     }
 
     private static func stepHistory(undo: Bool) async -> IPCResponse {

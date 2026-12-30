@@ -213,6 +213,34 @@ struct AIcadAction: Equatable {
     var label: String?
     var prompt: String?
     var color: String? = nil
+    /// overlay_tab fields.
+    var tab: String? = nil
+    var translate: [Double]? = nil
+    var rotate: [Double]? = nil
+    var scale: Double? = nil
+    var opacity: Double? = nil
+
+    static func numbers(_ value: Any?) -> [Double]? {
+        if let arr = value as? [Any] {
+            let nums = arr.compactMap { v -> Double? in
+                if let d = v as? Double { return d }
+                if let i = v as? Int { return Double(i) }
+                if let s = v as? String { return Double(s) }
+                return nil
+            }
+            return nums.count == arr.count ? nums : nil
+        }
+        if let d = value as? Double { return [d, d, d] }
+        if let i = value as? Int { return [Double(i), Double(i), Double(i)] }
+        return nil
+    }
+
+    static func number(_ value: Any?) -> Double? {
+        if let d = value as? Double { return d }
+        if let i = value as? Int { return Double(i) }
+        if let s = value as? String { return Double(s) }
+        return nil
+    }
 }
 
 enum AIcadActionParser {
@@ -225,12 +253,18 @@ enum AIcadActionParser {
             guard let data = body.data(using: .utf8),
                   let json = try? JSONSerialization.jsonObject(with: data) as? [String: Any],
                   let action = json["action"] as? String else { continue }
-            actions.append(AIcadAction(
+            var parsed = AIcadAction(
                 action: action.trimmingCharacters(in: .whitespacesAndNewlines).lowercased(),
                 label: json["label"] as? String,
                 prompt: json["prompt"] as? String,
                 color: json["color"] as? String
-            ))
+            )
+            parsed.tab = (json["tab"] as? String) ?? (json["tabName"] as? String) ?? (json["slug"] as? String)
+            parsed.translate = AIcadAction.numbers(json["translate"])
+            parsed.rotate = AIcadAction.numbers(json["rotate"])
+            parsed.scale = AIcadAction.number(json["scale"]) ?? AIcadAction.numbers(json["scale"])?.first
+            parsed.opacity = AIcadAction.number(json["opacity"])
+            actions.append(parsed)
         }
         return actions
     }

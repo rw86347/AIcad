@@ -8,16 +8,40 @@ struct RenderStatsSnapshot: Codable, Equatable {
     var sizeY: Double
     var sizeZ: Double
     var triangleCount: Int
+    var minX: Double?
+    var minY: Double?
+    var minZ: Double?
+    var maxX: Double?
+    var maxY: Double?
+    var maxZ: Double?
 
-    init(sizeX: Double, sizeY: Double, sizeZ: Double, triangleCount: Int) {
+    init(sizeX: Double, sizeY: Double, sizeZ: Double, triangleCount: Int,
+         minX: Double? = nil, minY: Double? = nil, minZ: Double? = nil,
+         maxX: Double? = nil, maxY: Double? = nil, maxZ: Double? = nil) {
         self.sizeX = sizeX
         self.sizeY = sizeY
         self.sizeZ = sizeZ
         self.triangleCount = triangleCount
+        self.minX = minX
+        self.minY = minY
+        self.minZ = minZ
+        self.maxX = maxX
+        self.maxY = maxY
+        self.maxZ = maxZ
     }
 
     init(_ stats: RenderStats) {
-        self.init(sizeX: stats.sizeX, sizeY: stats.sizeY, sizeZ: stats.sizeZ, triangleCount: stats.triangleCount)
+        self.init(sizeX: stats.sizeX, sizeY: stats.sizeY, sizeZ: stats.sizeZ, triangleCount: stats.triangleCount,
+                  minX: stats.minX, minY: stats.minY, minZ: stats.minZ,
+                  maxX: stats.maxX, maxY: stats.maxY, maxZ: stats.maxZ)
+    }
+
+    /// Exact min/max bounds text, falling back to centered-size estimates for older sidecars.
+    var boundsText: String {
+        if let minX, let minY, let minZ, let maxX, let maxY, let maxZ {
+            return String(format: "X: [%.2f, %.2f], Y: [%.2f, %.2f], Z: [%.2f, %.2f]", minX, maxX, minY, maxY, minZ, maxZ)
+        }
+        return String(format: "size %.2f × %.2f × %.2f mm (exact min/max not recorded yet)", sizeX, sizeY, sizeZ)
     }
 
     var dimensionsText: String {

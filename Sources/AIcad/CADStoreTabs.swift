@@ -159,6 +159,15 @@ extension CADStore {
         flushActiveTab()
         renderGeneration += 1
         activeTabID = id
+        pendingPin = nil
+        pendingPinRevision += 1
+        if overlay != nil {
+            overlay = nil
+            overlayMeshSource = nil
+            overlayPrompt = nil
+            moveOverlayMode = false
+            overlayRevision += 1
+        }
         loadActiveTab()
         statusText = "Switched to tab \(activeTabName)"
         if !activeTabCacheIsFresh() {
@@ -290,6 +299,9 @@ extension CADStore {
     func otherTabsContextText() -> String {
         flushActiveTab()
         var lines: [String] = []
+        if let stats, compileError == nil {
+            lines.append("The tab you are editing, \"\(activeTabName)\", currently renders with exact bounds \(stats.boundsText) (mm, in its own OpenSCAD coordinates).")
+        }
         lines.append("This project has \(tabs.count) object tab\(tabs.count == 1 ? "" : "s"). You are editing the tab \"\(activeTabName)\" (module \(activeTabSlug)()).")
         let others = tabs.filter { $0.id != activeTabID }
         if others.isEmpty {
@@ -299,7 +311,7 @@ extension CADStore {
             for tab in others {
                 var line = "- Tab \"\(tab.name)\": use <parts/\(tab.slug).scad>; then call \(tab.slug)();"
                 if let s = tab.lastStats {
-                    line += " Rendered size \(s.dimensionsText), \(s.triangleCount) triangles."
+                    line += " Rendered size \(s.dimensionsText), \(s.triangleCount) triangles. Exact bounds in its own coordinates (mm): \(s.boundsText)."
                 } else if tab.scadCode.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty {
                     line += " This tab is empty."
                 } else {
@@ -310,6 +322,7 @@ extension CADStore {
                 }
                 lines.append(line)
             }
+            lines.append("Use these exact min/max bounds to line tabs up (for example to center one tab on another, match faces, or place one inside another) before applying translate/rotate/scale.")
             lines.append("When the user asks to combine, add, subtract, or intersect another tab, reuse it with use <parts/<slug>.scad>; and <slug>(); inside union(), difference(), or intersection(). Never recreate another tab's geometry by hand.")
         }
         return lines.joined(separator: "\n")
@@ -354,7 +367,9 @@ extension CADStore {
                     sizeZ: Double(result.mesh.bounds.sizeZ),
                     triangleCount: result.mesh.triangleCount,
                     duration: result.duration,
-                    format: result.mesh.format.rawValue
+                    format: result.mesh.format.rawValue,
+                    minX: Double(result.mesh.bounds.minX), minY: Double(result.mesh.bounds.minY), minZ: Double(result.mesh.bounds.minZ),
+                    maxX: Double(result.mesh.bounds.maxX), maxY: Double(result.mesh.bounds.maxY), maxZ: Double(result.mesh.bounds.maxZ)
                 )
                 runtime.compileError = nil
                 runtime.renderedPartsRevision = partsRevision

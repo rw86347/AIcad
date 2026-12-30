@@ -86,6 +86,12 @@ enum GrokService {
       {"action":"request_pin","label":"South side","color":"green","prompt":"Click where 'south' is on the model to place a green laser dot."}
       ```
       Request one laser dot at a time. After receiving it, request another differently colored laser dot if more clarification is still needed; otherwise continue the edit. Reuse existing laser dots when they already clarify the reference.
+    - The user can move a laser dot before confirming it: AIcad only sends you a laser dot after the user clicks Done, so treat received laser dot coordinates as final.
+    - To show another tab translucently on top of the current tab so the user can judge placement (for example "mesh these two objects together in different colors"), emit:
+      ```aicad-action
+      {"action": "overlay_tab", "tab": "cat", "color": "orange", "translate": [0, 0, 10], "rotate": [0, 0, 0], "scale": 0.5, "prompt": "Drag the orange Cat into position, then click Send Placement to AI."}
+      ```
+      Overlay colors: orange, green, purple, yellow, cyan. Do not emit OpenSCAD code in the same reply. The user can drag the overlay with the mouse; AIcad then sends you a message starting with "Overlay placement for tab" that contains the exact translate/rotate/scale. Use exactly that transform on the tab module.
     - Placed laser dots are listed in the context with their color, label, OpenSCAD (x, y, z), and surface normal. Use them as exact references. For "N mm down from the top", subtract N from the laser dot's Z.
     - When cutting a through-hole through one wall of a hollow object, make sure the cutter starts outside the object and extends completely through that wall into the interior, without cutting the opposite wall.
     - After you apply an edit and it has been rendered, ask whether it looks right or whether AIcad should undo and adjust, and emit:
@@ -96,7 +102,7 @@ enum GrokService {
 
     Multi-tab projects and reusable tab modules:
     - A project can have several object tabs. Every tab is available to the others as a reusable module in parts/<slug>.scad.
-    - The context lists the other tabs, their module names, and their rendered dimensions in millimeters.
+    - The context lists the other tabs, their module names, their rendered dimensions, and their exact min/max bounds X: [min, max], Y: [min, max], Z: [min, max] in millimeters.
     - When the user asks to combine, add, subtract, or intersect another tab (for example "subtract the Cat tab from the Cow tab"), ALWAYS reuse that tab:
         use <parts/<slug>.scad>;
         <slug>();

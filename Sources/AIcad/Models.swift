@@ -45,6 +45,17 @@ struct RenderStats: Equatable {
     var triangleCount: Int
     var duration: TimeInterval
     var format: String
+    /// Exact bounds in OpenSCAD coordinates (mm).
+    var minX: Double = 0
+    var minY: Double = 0
+    var minZ: Double = 0
+    var maxX: Double = 0
+    var maxY: Double = 0
+    var maxZ: Double = 0
+
+    var boundsText: String {
+        String(format: "X: [%.2f, %.2f], Y: [%.2f, %.2f], Z: [%.2f, %.2f]", minX, maxX, minY, maxY, minZ, maxZ)
+    }
 
     var dimensionsText: String {
         String(format: "%.2f × %.2f × %.2f mm", sizeX, sizeY, sizeZ)
