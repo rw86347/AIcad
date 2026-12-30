@@ -77,6 +77,8 @@ final class CADStore: ObservableObject {
     @Published var lastFitTestReport: FitTestReport?
     var lastInspectionPNG: Data?
     var lastInspectionPath: String?
+    /// Hole verification report attached to each chat proof-sheet thumbnail (keyed by message id).
+    var chatHoleReports: [UUID: (report: HoleVerificationReport, sheetPNG: Data?)] = [:]
     @Published var isRunningFitTest = false
     @Published var holeWizard: HoleWizardState?
     @Published var lastHoleVerification: HoleVerificationReport?

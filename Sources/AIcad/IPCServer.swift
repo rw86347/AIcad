@@ -295,6 +295,8 @@ enum IPCRouter {
             return await holesWizardAnswerEndpoint(request)
         case ("POST", "/holes/verify"):
             return await holesVerifyEndpoint(request)
+        case ("POST", "/proof/modal"), ("GET", "/proof/modal"):
+            return await proofModalEndpoint(request)
         case ("GET", "/tabs"):
             return await listTabs()
         case ("POST", "/tabs"):
@@ -830,13 +832,15 @@ enum IPCRouter {
         let holeIndex = body["holeIndex"] as? Int
         let allImportant = (body["allImportant"] as? Bool) ?? false
         let process = body["process"] as? String
+        let showModal = (body["showModal"] as? Bool) ?? true
         let outcome: (wizard: HoleWizardState?, report: HoleVerificationReport?) = await MainActor.run {
             Task {
                 await store.answerHoleWizard(
                     important: important,
                     holeIndex: holeIndex,
                     allImportant: allImportant,
-                    process: process
+                    process: process,
+                    openModal: showModal
                 )
             }
         }.value
@@ -869,6 +873,7 @@ enum IPCRouter {
         let holeIndices = (body["holeIndices"] as? [Any])?.compactMap { ($0 as? Int) ?? (($0 as? NSNumber)?.intValue) }
         let process = body["process"] as? String
         let postToChat = (body["postToChat"] as? Bool) ?? true
+        let showModal = (body["showModal"] as? Bool) ?? true
         let assembly = body["assembly"] as? String
         let plate = body["plate"] as? String
         let partA = body["partA"] as? String
@@ -879,6 +884,7 @@ enum IPCRouter {
                     holeIndices: holeIndices,
                     process: process,
                     postToChat: postToChat,
+                    openModal: showModal,
                     assemblyTabName: assembly,
                     plateTabName: plate,
                     partATabName: partA,
@@ -891,7 +897,40 @@ enum IPCRouter {
         }
         var obj = report.jsonObject()
         obj["ok"] = true
+        obj["modal"] = await MainActor.run { ProofModalState.shared.statusObject() }
         return .json(obj)
+    }
+
+    /// POST /proof/modal {"open": true|false, "page": 0..N, "hole": 1..N, "imagePath": "..."}
+    /// GET /proof/modal reports whether the huge zoomable viewer is open and what it shows.
+    private static func proofModalEndpoint(_ request: IPCRequest) async -> IPCResponse {
+        let body = jsonBody(request) ?? [:]
+        let wantsClose = (body["open"] as? Bool) == false || (body["close"] as? Bool) == true
+        let requestedPage: Int? = (body["page"] as? Int) ?? ((body["page"] as? NSNumber)?.intValue)
+        let requestedHole: Int? = (body["hole"] as? Int) ?? ((body["hole"] as? NSNumber)?.intValue)
+        let page: Int? = requestedPage ?? requestedHole
+        let imagePath = body["imagePath"] as? String
+        if request.method == "GET" {
+            return .json(await MainActor.run { var o = ProofModalState.shared.statusObject(); o["ok"] = true; return o })
+        }
+        let result: [String: Any] = await MainActor.run {
+            let state = ProofModalState.shared
+            if wantsClose {
+                state.close()
+            } else if let imagePath, let data = FileManager.default.contents(atPath: imagePath) {
+                state.present(.singleImage(png: data, title: (imagePath as NSString).lastPathComponent, path: imagePath))
+            } else if state.isOpen, state.content != nil, let page, body["latest"] == nil {
+                state.select(page: page)
+                ProofReportWindowController.shared.show()
+                state.isOpen = true
+            } else if let store = CADStore.shared {
+                _ = store.openLatestProofModal(page: page ?? 0)
+            }
+            var o = state.statusObject()
+            o["ok"] = true
+            return o
+        }
+        return .json(result)
     }
 
     private static func cameraInspectEndpoint(_ request: IPCRequest) async -> IPCResponse {

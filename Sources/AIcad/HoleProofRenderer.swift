@@ -11,6 +11,11 @@ enum HoleProofRenderer {
 
     private static let wizardNodeName = "aicadHoleWizardHighlight"
     private static let proofOverlayName = "aicadHoleProofOverlay"
+    private static let biasNodeName = "aicadCoplanarRenderBias"
+
+    /// Render-only separation (mm) applied to the non-plate parts away from the plate faces,
+    /// so coplanar mating faces never z-fight in extreme close-ups. Visual only.
+    static let coplanarRenderBiasMm: Double = 0.015
 
     // MARK: - Coordinate Helpers (OpenSCAD -> zUpRoot local -> SceneKit world)
 
@@ -154,6 +159,11 @@ enum HoleProofRenderer {
 
         let savedPOV = view.pointOfView
         let savedTransform = savedPOV?.transform
+
+        // Temporarily split the displayed assembly into plate / part A / part B nodes and nudge
+        // the two non-plate parts 0.015 mm outward along the plate normal (render-only).
+        let restoreBias = applyCoplanarRenderBias(context: context, placement: placement, coordinator: coordinator)
+        defer { restoreBias() }
 
         let renderer = SCNRenderer(device: device, options: nil)
         renderer.scene = scene
@@ -472,8 +482,11 @@ enum HoleProofRenderer {
         let camNode = SCNNode()
         let cam = SCNCamera()
         cam.fieldOfView = 38
-        cam.zNear = 0.5
-        cam.zFar = 2000
+        // Tight depth range around the close-up subject: depth precision scales with zNear,
+        // so coplanar mating faces separated by the 0.015 mm render-only bias resolve cleanly.
+        let camDist = simd_length(camScad - targetScad)
+        cam.zNear = max(1.0, camDist * 0.25)
+        cam.zFar = max(cam.zNear + 10.0, camDist * 4.0)
         cam.wantsHDR = false
         camNode.camera = cam
 
@@ -622,6 +635,117 @@ enum HoleProofRenderer {
 
         sheet.unlockFocus()
         return ViewportSnapshot.exactPixelPNG(sheet, width: totalW, height: totalH)
+    }
+
+    // MARK: - Render-Only Coplanar Bias (visual SCNNodes only)
+
+    enum PartRole { case plate, a, b }
+
+    /// Classifies each displayed triangle as plate / part A / part B.
+    /// Uses color groups when the assembly is colored (each color() group votes by its
+    /// triangles that lie unambiguously on one part's surface), falling back to nearest surface.
+    static func classifyTriangles(
+        mesh: STLMesh,
+        context: HoleDetectionContext
+    ) -> [PartRole] {
+        let tris = mesh.triangles
+        func centroid(_ t: STLTriangle) -> SIMD3<Double> {
+            SIMD3(
+                Double(t.a.x + t.b.x + t.c.x) / 3,
+                Double(t.a.y + t.b.y + t.c.y) / 3,
+                Double(t.a.z + t.b.z + t.c.z) / 3
+            )
+        }
+        let eps = 0.02
+        var nearest: [PartRole] = []
+        var unambiguous: [PartRole?] = []
+        nearest.reserveCapacity(tris.count)
+        unambiguous.reserveCapacity(tris.count)
+        for t in tris {
+            let c = centroid(t)
+            let dp = MeshContactAnalyzer.distanceToSurface(c, context.plateBVH)
+            let da = MeshContactAnalyzer.distanceToSurface(c, context.aBVH)
+            let db = MeshContactAnalyzer.distanceToSurface(c, context.bBVH)
+            let m = min(dp, da, db)
+            let role: PartRole = (dp <= m + 1e-9) ? .plate : (da <= m + 1e-9 ? .a : .b)
+            nearest.append(role)
+            let onP = dp < eps, onA = da < eps, onB = db < eps
+            let count = (onP ? 1 : 0) + (onA ? 1 : 0) + (onB ? 1 : 0)
+            if count == 1 {
+                unambiguous.append(onP ? .plate : (onA ? .a : .b))
+            } else if count == 0 {
+                unambiguous.append(role)
+            } else {
+                unambiguous.append(nil)
+            }
+        }
+
+        guard let colors = mesh.triangleColors, colors.count == tris.count else { return nearest }
+        var votes: [Int: [PartRole: Int]] = [:]
+        var keys: [Int] = []
+        var palette: [STLColor?] = []
+        for (i, c) in colors.enumerated() {
+            let k: Int
+            if let idx = palette.firstIndex(where: { $0 == c }) { k = idx } else { palette.append(c); k = palette.count - 1 }
+            keys.append(k)
+            if let u = unambiguous[i] { votes[k, default: [:]][u, default: 0] += 1 }
+        }
+        guard palette.count >= 2 else { return nearest }
+        var groupRole: [Int: PartRole] = [:]
+        for (k, v) in votes {
+            if let best = v.max(by: { $0.value < $1.value }) { groupRole[k] = best.key }
+        }
+        return (0..<tris.count).map { i in groupRole[keys[i]] ?? nearest[i] }
+    }
+
+    private static func submesh(_ mesh: STLMesh, indices: [Int]) -> STLMesh {
+        var out = mesh
+        out.triangles = indices.map { mesh.triangles[$0] }
+        if let colors = mesh.triangleColors, colors.count == mesh.triangles.count {
+            out.triangleColors = indices.map { colors[$0] }
+        }
+        out.bounds = mesh.bounds
+        return out
+    }
+
+    /// Returns a closure that restores the original display. No-op if the split is not possible.
+    private static func applyCoplanarRenderBias(
+        context: HoleDetectionContext,
+        placement: ModelCoordinates.Placement,
+        coordinator: SceneKitContainer.Coordinator
+    ) -> () -> Void {
+        guard let mesh = coordinator.displayedMesh, !mesh.triangles.isEmpty,
+              let original = coordinator.modelNode.childNodes.first(where: { $0.name == "model" }) else {
+            return {}
+        }
+        let roles = classifyTriangles(mesh: mesh, context: context)
+        var idx: [PartRole: [Int]] = [.plate: [], .a: [], .b: []]
+        for (i, r) in roles.enumerated() { idx[r, default: []].append(i) }
+        guard let plateIdx = idx[.plate], let aIdx = idx[.a], let bIdx = idx[.b],
+              !plateIdx.isEmpty, !aIdx.isEmpty, !bIdx.isEmpty else {
+            return {}
+        }
+
+        let group = SCNNode()
+        group.name = biasNodeName
+        let axis = simd_normalize(context.frame.axis)
+        func add(_ indices: [Int], offset: SIMD3<Double>) {
+            let geometry = STLParser.makeGeometry(from: submesh(mesh, indices: indices))
+            let node = SCNNode(geometry: geometry)
+            node.position = SCNVector3(offset.x, offset.y, offset.z)
+            group.addChildNode(node)
+        }
+        add(plateIdx, offset: SIMD3<Double>(0, 0, 0))
+        add(aIdx, offset: axis * Double(context.sideA) * coplanarRenderBiasMm)
+        add(bIdx, offset: axis * Double(context.sideB) * coplanarRenderBiasMm)
+
+        let wasHidden = original.isHidden
+        original.isHidden = true
+        coordinator.modelNode.addChildNode(group)
+        return {
+            group.removeFromParentNode()
+            original.isHidden = wasHidden
+        }
     }
 }
 

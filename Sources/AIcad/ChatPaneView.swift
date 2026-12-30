@@ -400,6 +400,7 @@ private struct LiveStreamView: View {
 }
 
 private struct MessageBubble: View {
+    @EnvironmentObject var store: CADStore
     let message: ChatMessage
 
     var body: some View {
@@ -418,6 +419,20 @@ private struct MessageBubble: View {
                         .aspectRatio(contentMode: .fit)
                         .frame(maxWidth: 520)
                         .clipShape(RoundedRectangle(cornerRadius: 6))
+                        .overlay(alignment: .bottomTrailing) {
+                            Label("Click to zoom", systemImage: "plus.magnifyingglass")
+                                .font(.caption2.weight(.semibold))
+                                .padding(.horizontal, 6)
+                                .padding(.vertical, 3)
+                                .background(.black.opacity(0.6), in: Capsule())
+                                .foregroundStyle(.white)
+                                .padding(6)
+                        }
+                        .contentShape(Rectangle())
+                        .onTapGesture {
+                            store.openProofModal(for: message)
+                        }
+                        .help("Open this image in the huge zoomable viewer")
                 }
                 if message.appliedCode {
                     Label("Model updated", systemImage: "cube")

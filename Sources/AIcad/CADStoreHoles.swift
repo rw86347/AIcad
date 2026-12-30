@@ -65,7 +65,8 @@ extension CADStore {
         important: Bool? = nil,
         holeIndex: Int? = nil,
         allImportant: Bool = false,
-        process: String? = nil
+        process: String? = nil,
+        openModal: Bool = true
     ) async -> (wizard: HoleWizardState?, report: HoleVerificationReport?) {
         guard var state = holeWizard else { return (nil, nil) }
 
@@ -89,7 +90,8 @@ extension CADStore {
                 context: context,
                 holeIndices: confirmed,
                 process: process,
-                postToChat: true
+                postToChat: true,
+                openModal: openModal
             )
             return (nil, report)
         } else {
@@ -114,6 +116,7 @@ extension CADStore {
         holeIndices: [Int]? = nil,
         process: String? = nil,
         postToChat: Bool = true,
+        openModal: Bool = true,
         assemblyTabName: String? = nil,
         plateTabName: String? = nil,
         partATabName: String? = nil,
@@ -150,7 +153,8 @@ extension CADStore {
             context: context,
             holeIndices: holeIndices,
             process: process,
-            postToChat: postToChat
+            postToChat: postToChat,
+            openModal: openModal
         )
     }
 
@@ -158,7 +162,8 @@ extension CADStore {
         context: HoleDetectionContext,
         holeIndices: [Int]?,
         process: String?,
-        postToChat: Bool
+        postToChat: Bool,
+        openModal: Bool = true
     ) async -> HoleVerificationReport {
         isRunningHoleVerification = true
         beginStage("Running Daylight Ray + 3D Bolt Insertion tests…")
@@ -208,10 +213,48 @@ extension CADStore {
             if let path = report.contactSheetPath {
                 lines.append("\nProof sheet saved: \(path)")
             }
-            messages.append(ChatMessage(role: .assistant, text: lines.joined(separator: "\n"), imagePNG: sheetPNG))
+            let message = ChatMessage(role: .assistant, text: lines.joined(separator: "\n"), imagePNG: sheetPNG)
+            messages.append(message)
+            chatHoleReports[message.id] = (report, sheetPNG)
+        }
+
+        // Pop the huge zoomable proof viewer open so the report can be inspected closely.
+        if openModal, sheetPNG != nil || report.contactSheetPath != nil {
+            ProofModalState.shared.present(.holeReport(report: report, sheetPNG: sheetPNG))
         }
 
         return report
+    }
+
+    /// Opens the huge zoomable viewer for a chat thumbnail: the full hole report (with per-hole
+    /// Light + Bolt pages) when the thumbnail is a proof sheet, otherwise the image itself.
+    func openProofModal(for message: ChatMessage) {
+        if let entry = chatHoleReports[message.id] {
+            ProofModalState.shared.present(.holeReport(report: entry.report, sheetPNG: entry.sheetPNG ?? message.imagePNG))
+            return
+        }
+        guard let png = message.imagePNG else { return }
+        if let last = lastHoleVerification, let path = last.contactSheetPath,
+           let disk = FileManager.default.contents(atPath: path), disk == png {
+            ProofModalState.shared.present(.holeReport(report: last, sheetPNG: png))
+            return
+        }
+        let firstLine = message.text.split(separator: "\n").first.map(String.init) ?? "Image"
+        ProofModalState.shared.present(.singleImage(png: png, title: firstLine))
+    }
+
+    /// Opens the latest hole verification report (or latest inspection sheet) in the modal.
+    @discardableResult
+    func openLatestProofModal(page: Int = 0) -> Bool {
+        if let last = lastHoleVerification {
+            ProofModalState.shared.present(.holeReport(report: last, sheetPNG: nil), page: page)
+            return true
+        }
+        if let png = lastInspectionPNG {
+            ProofModalState.shared.present(.singleImage(png: png, title: "Inspection views", path: lastInspectionPath))
+            return true
+        }
+        return false
     }
 
     func handleVerifyHolesAction(_ action: AIcadAction) async {
