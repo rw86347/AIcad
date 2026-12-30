@@ -613,10 +613,11 @@ enum HoleVerificationEngine {
             tipW = hole.farFaceW - Double(side) * (spec.hexNutHeightMm + 2.0)
         }
 
-        // 1. Check bolt head + wrench/socket swept insertion path (from entryStartW to seatW + 0.35 mm).
+        // 1a. Check full bolt head clearance zone (seatW + 0.35 mm out to headH + 4.0 mm above seat).
         let headStopW = seatW + Double(side) * 0.35
-        let headLo = min(headStopW, entryStartW)
-        let headHi = max(headStopW, entryStartW)
+        let headZoneEndW = seatW + Double(side) * (headH + 4.0)
+        let headLo = min(headStopW, headZoneEndW)
+        let headHi = max(headStopW, headZoneEndW)
 
         let headOwn = CADFitTestRunner.cylinderIntrusion(
             center2D: hole.center2D, radius: headR, wStart: headLo, wEnd: headHi,
@@ -628,6 +629,19 @@ enum HoleVerificationEngine {
         )
         let headOpp = CADFitTestRunner.cylinderIntrusion(
             center2D: hole.center2D, radius: headR, wStart: headLo, wEnd: headHi,
+            tris: oppTris, bvh: oppBVH, frame: frame
+        )
+
+        // 1b. Check hex-key / driver approach path above the bolt head (headZoneEndW to entryStartW).
+        let driverR = max(spec.nominalDiameterMm * 0.5, headR * 0.50)
+        let drvLo = min(headZoneEndW, entryStartW)
+        let drvHi = max(headZoneEndW, entryStartW)
+        let driverOwn = CADFitTestRunner.cylinderIntrusion(
+            center2D: hole.center2D, radius: driverR, wStart: drvLo, wEnd: drvHi,
+            tris: ownTris, bvh: ownBVH, frame: frame
+        )
+        let driverOpp = CADFitTestRunner.cylinderIntrusion(
+            center2D: hole.center2D, radius: driverR, wStart: drvLo, wEnd: drvHi,
             tris: oppTris, bvh: oppBVH, frame: frame
         )
 
@@ -675,9 +689,11 @@ enum HoleVerificationEngine {
 
         // Aggregate worst collision (ignore grazing <= 0.12 mm on faceted walls).
         let candidates: [(String, String, CADFitTestRunner.CylinderIntrusion)] = [
-            (hole.partName, "head insertion path", headOwn),
-            (context.plateName, "head insertion path", headPlate),
-            (hole.opposingPartName, "head insertion path", headOpp),
+            (hole.partName, "bolt head seat/clearance zone", headOwn),
+            (context.plateName, "bolt head seat/clearance zone", headPlate),
+            (hole.opposingPartName, "bolt head seat/clearance zone", headOpp),
+            (hole.partName, "hex-key/driver approach path", driverOwn),
+            (hole.opposingPartName, "hex-key/driver approach path", driverOpp),
             (hole.partName, "entry shank bore", shankOwn),
             (context.plateName, "plate bore", shankPlate),
             (hole.opposingPartName, "plate bore", shankOppInPlate),

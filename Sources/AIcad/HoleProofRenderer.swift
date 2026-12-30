@@ -236,7 +236,7 @@ enum HoleProofRenderer {
         if !panelPairs.isEmpty {
             let passCount = updatedResults.filter(\.passed).count
             let overallPass = passCount == updatedResults.count
-            let title = "AIcad Hole Verification Proof — \(passCount)/\(updatedResults.count) Holes \(overallPass ? "PASSED" : "FAILED") (Daylight Ray + 3D Bolt Insertion)"
+            let title = overallPass ? "AIcad Hole Verification Proof — \(passCount)/\(updatedResults.count) Holes PASSED (Daylight Ray + 3D Bolt Insertion)" : "AIcad Hole Verification Proof — \(passCount)/\(updatedResults.count) Holes Passed (\(updatedResults.count - passCount) Failed)"
             if let stitched = stitchContactSheet(pairs: panelPairs, headerTitle: title, overallPass: overallPass) {
                 let url = dir.appendingPathComponent("hole_proof_sheet.png")
                 if (try? stitched.write(to: url)) != nil {
@@ -322,12 +322,13 @@ enum HoleProofRenderer {
         coordinator.zUpRoot.addChildNode(overlay)
         defer { overlay.removeFromParentNode() }
 
-        // Position close-up camera nearly along hole axis (slight ~18 deg tilt to show bore depth + beam)
+        // Position close-up camera nearly along hole axis, biased radially outward so the housing never blocks the view
         let focusScad = frame.point(u: hole.center2D.x, v: hole.center2D.y, w: res.bolt.seatW)
-        let perp1 = perpVector(to: axisOut)
-        let perp2 = simd_normalize(simd_cross(axisOut, perp1))
-        let camDir = simd_normalize(axisOut * 0.94 + perp1 * 0.24 + perp2 * 0.24)
-        let dist = max(32.0, hole.partHoleDiameterMm * 6.5)
+        let rawRad = frame.u * hole.center2D.x + frame.v * hole.center2D.y
+        let radialOut = simd_length(rawRad) > 0.5 ? simd_normalize(rawRad) : perpVector(to: axisOut)
+        let tangent = simd_normalize(simd_cross(axisOut, radialOut))
+        let camDir = simd_normalize(axisOut * 0.86 + radialOut * 0.48 + tangent * 0.16)
+        let dist = max(30.0, hole.partHoleDiameterMm * 6.2)
         let camScad = focusScad + camDir * dist
 
         return renderWithTempCamera(
@@ -437,12 +438,13 @@ enum HoleProofRenderer {
         coordinator.zUpRoot.addChildNode(overlay)
         defer { overlay.removeFromParentNode() }
 
-        // Angled 3/4 close-up centered on the seated bolt head & flange
+        // Angled 3/4 close-up from radially outside the assembly centered on the seated bolt head & flange
         let focusScad = frame.point(u: hole.center2D.x, v: hole.center2D.y, w: bolt.seatW + Double(hole.partSide) * (bolt.headHeightMm * 0.4))
-        let perp1 = perpVector(to: axisOut)
-        let perp2 = simd_normalize(simd_cross(axisOut, perp1))
-        let camDir = simd_normalize(axisOut * 0.72 + perp1 * 0.50 + perp2 * 0.48)
-        let dist = max(34.0, bolt.headDiameterMm * 4.5)
+        let rawRad = frame.u * hole.center2D.x + frame.v * hole.center2D.y
+        let radialOut = simd_length(rawRad) > 0.5 ? simd_normalize(rawRad) : perpVector(to: axisOut)
+        let tangent = simd_normalize(simd_cross(axisOut, radialOut))
+        let camDir = simd_normalize(axisOut * 0.66 + radialOut * 0.66 + tangent * 0.35)
+        let dist = max(32.0, bolt.headDiameterMm * 4.3)
         let camScad = focusScad + camDir * dist
 
         return renderWithTempCamera(
