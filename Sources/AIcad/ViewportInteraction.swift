@@ -5,13 +5,19 @@ import simd
 extension AIcadSCNView {
     // MARK: - Hit testing
 
+    /// True for the combined model node or any per-part assembly node (not the overlay or laser dots).
+    static func isModelNode(_ node: SCNNode) -> Bool {
+        guard let name = node.name else { return false }
+        return name == "model" || name.hasPrefix("part:")
+    }
+
     /// Hits the active model at a view point and returns OpenSCAD coordinates and normal.
     func modelHit(at point: NSPoint, store: CADStore) -> (point: SIMD3<Double>, normal: SIMD3<Double>)? {
         let hits = hitTest(point, options: [
             .searchMode: SCNHitTestSearchMode.all.rawValue,
             .ignoreHiddenNodes: true
         ])
-        guard let hit = hits.first(where: { $0.node.name == "model" }) else { return nil }
+        guard let hit = hits.first(where: { AIcadSCNView.isModelNode($0.node) }) else { return nil }
         let local = hit.localCoordinates
         let normal = hit.localNormal
         let p = ModelCoordinates.openSCADPoint(
@@ -210,6 +216,49 @@ extension AIcadSCNView {
         case OverlayKeyboard.pageUp: store.nudgePendingFloatingPin(dz: step)
         case OverlayKeyboard.pageDown: store.nudgePendingFloatingPin(dz: -step)
         default: return event
+        }
+        return nil
+    }
+}
+
+
+extension AIcadSCNView {
+    /// Selects the part under a click, or deselects when the click lands on empty background.
+    func selectPart(at point: NSPoint, store: CADStore) {
+        guard store.hasMultipleViewportParts || store.selectedPartID != nil else {
+            // Single-part views still allow selecting the one part so its opacity can be changed.
+            if store.viewportParts.isEmpty { return }
+            let hits = hitTest(point, options: [.searchMode: SCNHitTestSearchMode.closest.rawValue, .ignoreHiddenNodes: true])
+            if let id = hits.lazy.compactMap({ self.partID(for: $0.node, store: store) }).first {
+                store.selectViewportPart(id: id)
+            } else {
+                store.selectViewportPart(id: nil)
+            }
+            return
+        }
+        let hits = hitTest(point, options: [
+            .searchMode: SCNHitTestSearchMode.all.rawValue,
+            .ignoreHiddenNodes: true
+        ])
+        let id = hits.lazy.compactMap({ self.partID(for: $0.node, store: store) }).first
+        store.selectViewportPart(id: id)
+    }
+
+    /// Maps a hit node to a `ViewportPart.id`.
+    func partID(for node: SCNNode, store: CADStore) -> String? {
+        var current: SCNNode? = node
+        while let n = current {
+            if let name = n.name {
+                if name == "overlay" { return "overlay" }
+                if name.hasPrefix("part:"),
+                   let index = Int(name.dropFirst(5).prefix(while: { $0.isNumber })) {
+                    return "part:\(index)"
+                }
+                if name == "model" {
+                    return (store.mesh?.assemblyPartCount ?? 0) >= 2 ? nil : "model"
+                }
+            }
+            current = n.parent
         }
         return nil
     }

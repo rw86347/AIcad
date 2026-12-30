@@ -14,6 +14,13 @@ final class CADStore: ObservableObject {
     @Published var compileError: String?
     @Published var stats: RenderStats?
     @Published var mesh: STLMesh?
+    /// Per-part opacity for assembly / overlay views, keyed by ViewportPart.id.
+    @Published var partOpacities: [String: Double] = [:]
+    /// Part currently selected by clicking in the 3D viewport.
+    @Published var selectedPartID: String?
+    @Published var partOpacityRevision = 0
+    /// Custom per-part colors chosen in the Part Appearance HUD, keyed by ViewportPart.id (RGB 0...1).
+    @Published var partCustomColors: [String: [Double]] = [:]
     @Published var geometryRevision = 0
     @Published var wireframe = false
     @Published var cameraResetToken = 0

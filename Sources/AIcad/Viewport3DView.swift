@@ -48,6 +48,13 @@ struct Viewport3DView: View {
             hud
                 .padding(12)
 
+            PartOpacityHUD()
+                .environmentObject(store)
+                .padding(.leading, 16)
+                .padding(.bottom, 56)
+                .padding(.trailing, 16)
+                .frame(maxWidth: .infinity, maxHeight: .infinity, alignment: .bottomLeading)
+
             VStack(spacing: 8) {
                 if let overlay = store.overlay {
                     OverlayPlacementBar(overlay: overlay)
@@ -250,6 +257,7 @@ struct SceneKitContainer: NSViewRepresentable {
         if coordinator.geometryRevision != store.geometryRevision {
             coordinator.geometryRevision = store.geometryRevision
             coordinator.show(mesh: store.mesh)
+            coordinator.applyPartAppearance(store: store)
             coordinator.pinRevision = -1
         }
         if coordinator.wireframe != store.wireframe {
@@ -265,6 +273,7 @@ struct SceneKitContainer: NSViewRepresentable {
             coordinator.overlayRevision = store.overlayRevision
             coordinator.overlayGeometryRevision = store.geometryRevision
             coordinator.showOverlay(store.overlay, mesh: store.overlayMeshSource, placement: store.placement)
+            coordinator.applyPartAppearance(store: store)
         }
         if coordinator.pendingPinRevision != store.pendingPinRevision {
             coordinator.pendingPinRevision = store.pendingPinRevision
@@ -274,6 +283,11 @@ struct SceneKitContainer: NSViewRepresentable {
             scn.store = store
             // While Move Overlay is on, left-drag moves the overlay instead of orbiting.
             scn.allowsCameraControl = !(store.overlay != nil && store.moveOverlayMode)
+        }
+        if coordinator.partOpacityRevision != store.partOpacityRevision || coordinator.partSelectionID != store.selectedPartID {
+            coordinator.partOpacityRevision = store.partOpacityRevision
+            coordinator.partSelectionID = store.selectedPartID
+            coordinator.applyPartAppearance(store: store)
         }
         if coordinator.cameraResetToken != store.cameraResetToken {
             coordinator.cameraResetToken = store.cameraResetToken
@@ -336,6 +350,29 @@ struct SceneKitContainer: NSViewRepresentable {
             let node = SCNNode(geometry: geometry)
             node.name = "model"
             modelNode.addChildNode(node)
+            // Multi-part assemblies: keep the combined node (hidden) for hit-testing and proof
+            // rendering, and draw each logical part as its own named node with its own materials.
+            let partCount = mesh.assemblyPartCount
+            if partCount >= 2 {
+                node.isHidden = true
+                for index in 0..<partCount {
+                    let sub = mesh.intactPartMesh(index)
+                    guard !sub.triangles.isEmpty else { continue }
+                    let fallback = PartPalette.defaults[index % PartPalette.defaults.count].rgb
+                    var partColor = NSColor(calibratedRed: fallback[0], green: fallback[1], blue: fallback[2], alpha: 1)
+                    if index < mesh.partColors.count, let c = mesh.partColors[index] {
+                        partColor = NSColor(calibratedRed: c.r, green: c.g, blue: c.b, alpha: 1)
+                    }
+                    let partGeometry = STLParser.makeGeometry(from: sub, color: partColor)
+                    // Give every part independent material instances.
+                    partGeometry.materials = partGeometry.materials.map { ($0.copy() as? SCNMaterial) ?? $0 }
+                    let partNode = SCNNode(geometry: partGeometry)
+                    let label = index < mesh.partNames.count ? mesh.partNames[index] : "Part \(index + 1)"
+                    partNode.name = "part:\(index):\(label)"
+                    modelNode.addChildNode(partNode)
+                }
+            } else {
+            }
             let sx = mesh.bounds.sizeX
             let sy = mesh.bounds.sizeY
             let sz = mesh.bounds.sizeZ
@@ -390,6 +427,59 @@ struct SceneKitContainer: NSViewRepresentable {
                     mesh: displayedMesh
                 ))
             }
+        }
+
+        var partOpacityRevision = -1
+        var partSelectionID: String?
+
+        /// Applies per-part opacity, depth-buffer behavior, and the selection highlight.
+        @MainActor
+        func applyPartAppearance(store: CADStore) {
+            let parts = store.viewportParts
+            func apply(_ node: SCNNode, id: String) {
+                let alpha = store.partOpacity(for: id)
+                let selected = store.selectedPartID == id
+                node.opacity = CGFloat(alpha)
+                let transparent = alpha < 0.99
+                node.renderingOrder = transparent ? 10 : 0
+                let recolor = store.partCustomColors[id] != nil || id.hasPrefix("part:")
+                let rgb = store.partColorRGB(for: id)
+                for material in node.geometry?.materials ?? [] {
+                    if recolor {
+                        material.diffuse.contents = NSColor(calibratedRed: rgb[0], green: rgb[1], blue: rgb[2], alpha: 1)
+                    }
+                    material.transparency = 1
+                    material.writesToDepthBuffer = !transparent
+                    material.readsFromDepthBuffer = true
+                    material.blendMode = .alpha
+                    material.transparencyMode = .dualLayer
+                    material.isDoubleSided = transparent
+                    if selected {
+                        material.emission.contents = NSColor(calibratedRed: 0.25, green: 0.75, blue: 1.0, alpha: 1)
+                        material.emission.intensity = 0.35
+                    } else if id != "overlay" {
+                        material.emission.contents = NSColor.black
+                        material.emission.intensity = 1
+                    }
+                }
+            }
+            for child in modelNode.childNodes {
+                if let name = child.name, name.hasPrefix("part:"),
+                   let index = Int(name.dropFirst(5).prefix(while: { $0.isNumber })) {
+                    apply(child, id: "part:\(index)")
+                } else if child.name == "model", mesh_isSinglePart() {
+                    apply(child, id: "model")
+                }
+            }
+            for child in overlayNode.childNodes where child.name == "overlay" {
+                apply(child, id: "overlay")
+            }
+            _ = parts
+            view?.setNeedsDisplay(view?.bounds ?? .zero)
+        }
+
+        private func mesh_isSinglePart() -> Bool {
+            (displayedMesh?.assemblyPartCount ?? 0) < 2
         }
 
         func applyWireframe() {
@@ -712,7 +802,14 @@ final class AIcadSCNView: SCNView {
         super.mouseUp(with: event)
         defer { downPoint = nil }
         guard let downPoint, hypot(up.x - downPoint.x, up.y - downPoint.y) < 4 else { return }
-        guard let store, store.isPinModeActive else { return }
+        guard let store else { return }
+        if !store.isPinModeActive {
+            // Plain click: select the clicked assembly / overlay part for the Part Opacity slider.
+            if !(store.overlay != nil && store.moveOverlayMode) {
+                selectPart(at: up, store: store)
+            }
+            return
+        }
         // A simple click on a floating dot leaves it in place; other clicks move it
         // within the camera-facing plane and keep it floating in open space.
         if let pending = store.pendingPin, pending.floating {

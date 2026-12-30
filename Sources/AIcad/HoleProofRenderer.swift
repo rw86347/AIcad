@@ -741,10 +741,14 @@ enum HoleProofRenderer {
 
         let wasHidden = original.isHidden
         original.isHidden = true
+        // Multi-part assemblies draw each part as its own node; hide those while the bias split is shown.
+        let partNodes = coordinator.modelNode.childNodes.filter { ($0.name ?? "").hasPrefix("part:") && !$0.isHidden }
+        partNodes.forEach { $0.isHidden = true }
         coordinator.modelNode.addChildNode(group)
         return {
             group.removeFromParentNode()
             original.isHidden = wasHidden
+            partNodes.forEach { $0.isHidden = false }
         }
     }
 }

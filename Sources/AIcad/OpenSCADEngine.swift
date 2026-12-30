@@ -211,6 +211,9 @@ enum OpenSCADEngine {
                         OpenSCADColors.apply(components, to: &mesh)
                     }
                 }
+                if !Task.isCancelled {
+                    await AssemblyParts.annotate(source: source, mesh: &mesh, binary: binary, assetsDirectory: assetsDirectory)
+                }
             }
             return OpenSCADCompileResult(
                 stlData: data,

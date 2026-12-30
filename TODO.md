@@ -1,6 +1,7 @@
 # AIcad To-Do List
 
 ## Completed
+- [x] **Assembly Per-Part Alpha/Opacity Slider + Color Picker** — click any part in a multi-part Assembly tab or Overlay view to select it and open a compact **Part Appearance** HUD (kept fully inside the viewport): part name + picker pills, opacity slider (5–100%), `100%` / `35%` / `15%` presets, CAD color swatches + macOS ColorPicker, and `Reset All` (opacity + colors). Each part is its own named `SCNNode` built from its OWN closed mesh, so making one part see-through never opens a hole in the touching part. Newly created Mockup tabs are auto-selected; chat Send button bottom clipping fixed. IPC: GET /parts/opacity, POST /parts/opacity (`part`, `alpha`, `color`), POST /parts/appearance, POST /parts/select, POST /parts/opacity/reset
 - [x] Native macOS SwiftUI + SceneKit GUI wrapping OpenSCAD (`--enable=manifold`) with live SSE streaming, spinner/timer, Cancel, and Visual Self-Review
 - [x] Permanent OpenSCAD best-practices prompt (Bézier + `rotate_extrude`, smooth shading, manifold solids)
 - [x] External model import (`File → Import Model… ⌘I`, drag-and-drop): `.stl`, `.obj`, `.3mf`, `.off`, `.amf`, `.svg`, `.dxf`, `.ply`, `.usdz`, `.glb`/`.gltf`

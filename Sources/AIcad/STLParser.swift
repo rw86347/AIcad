@@ -41,6 +41,51 @@ struct STLMesh: Equatable {
     var bounds: STLBounds
     var format: STLFormat
     var triangleColors: [STLColor?]? = nil
+    /// Assembly part index for each triangle (multi-part assemblies only).
+    var triangleParts: [Int]? = nil
+    /// Display names of assembly parts, indexed by `triangleParts`.
+    var partNames: [String] = []
+    /// Module / file keys of assembly parts, indexed by `triangleParts`.
+    var partKeys: [String] = []
+    /// Optional display color declared with color(...) for each assembly part.
+    var partColors: [STLColor?] = []
+    /// Each assembly part's OWN closed mesh (from rendering that part alone), so faces where
+    /// parts touch are never deleted by the combined union. Bounds are the combined assembly bounds.
+    var partMeshes: [STLMesh] = []
+
+    /// Triangles belonging to one assembly part, keeping the full mesh bounds so placement is unchanged.
+    func submesh(part index: Int) -> STLMesh {
+        guard let tags = triangleParts, tags.count == triangles.count else { return self }
+        var out = self
+        var tris: [STLTriangle] = []
+        var colors: [STLColor?]? = (triangleColors?.count == triangles.count) ? [] : nil
+        for i in triangles.indices where tags[i] == index {
+            tris.append(triangles[i])
+            if colors != nil { colors!.append(triangleColors![i]) }
+        }
+        out.triangles = tris
+        out.triangleColors = colors
+        out.triangleParts = nil
+        out.bounds = bounds
+        return out
+    }
+
+    var assemblyPartCount: Int {
+        guard partNames.count >= 2 else { return 0 }
+        if partMeshes.count == partNames.count { return partNames.count }
+        guard let tags = triangleParts, tags.count == triangles.count else { return 0 }
+        return partNames.count
+    }
+
+    /// The intact closed mesh for one assembly part, aligned to the combined assembly placement.
+    func intactPartMesh(_ index: Int) -> STLMesh {
+        if index < partMeshes.count {
+            var m = partMeshes[index]
+            m.bounds = bounds
+            return m
+        }
+        return submesh(part: index)
+    }
 
     var triangleCount: Int { triangles.count }
 }

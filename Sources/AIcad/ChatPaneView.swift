@@ -210,8 +210,12 @@ struct ChatPaneView: View {
                 .buttonStyle(.borderedProminent)
                 .disabled(store.isSending || store.draft.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty)
             }
+            .frame(minHeight: 26)
+            .fixedSize(horizontal: false, vertical: true)
         }
-        .padding(12)
+        .padding(.horizontal, 12)
+        .padding(.top, 12)
+        .padding(.bottom, 16)
     }
 
     private var codeDrawer: some View {

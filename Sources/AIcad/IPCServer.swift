@@ -307,6 +307,16 @@ enum IPCRouter {
             return await questionOtherEndpoint(request)
         case ("POST", "/mockup/answer"):
             return await mockupAnswerEndpoint(request)
+        case ("GET", "/parts/opacity"):
+            return await partsOpacityGet(request)
+        case ("POST", "/parts/opacity"):
+            return await partsOpacitySet(request)
+        case ("POST", "/parts/appearance"), ("GET", "/parts/appearance"):
+            return request.method == "GET" ? await partsOpacityGet(request) : await partsOpacitySet(request)
+        case ("POST", "/parts/opacity/reset"):
+            return await partsOpacityReset(request)
+        case ("POST", "/parts/select"):
+            return await partsSelect(request)
         case ("POST", "/code/panel"), ("GET", "/code/panel"):
             return await codePanelEndpoint(request)
         case ("GET", "/tabs"):
@@ -1647,6 +1657,91 @@ extension IPCRouter {
                 "openSCADCodeShown": store.showOpenSCADCode,
                 "openSCADCodeInMainWindow": AIcadUILayout.showsOpenSCADCodeInMainWindow
             ])
+        }
+    }
+}
+
+
+// MARK: - Per-part opacity (assembly / overlay views)
+
+extension IPCRouter {
+    static func partsOpacityGet(_ request: IPCRequest) async -> IPCResponse {
+        guard let store = await MainActor.run(body: { CADStore.shared }) else {
+            return .error("AIcad store is not ready", status: 503)
+        }
+        return await MainActor.run { .json(store.partOpacityReport()) }
+    }
+
+    /// POST /parts/opacity {"part": "Adapter Plate", "alpha": 0.3}  (alpha may also be a percent like 30)
+    /// Optional "select": false leaves the current selection unchanged.
+    static func partsOpacitySet(_ request: IPCRequest) async -> IPCResponse {
+        guard let store = await MainActor.run(body: { CADStore.shared }) else {
+            return .error("AIcad store is not ready", status: 503)
+        }
+        let body = jsonBody(request) ?? [:]
+        guard let part = (body["part"] as? String) ?? (body["name"] as? String) ?? (body["id"] as? String) else {
+            return .error("Missing part", status: 400)
+        }
+        let rawAlpha: Double?
+        if let d = body["alpha"] as? Double { rawAlpha = d }
+        else if let i = body["alpha"] as? Int { rawAlpha = Double(i) }
+        else if let d = body["opacity"] as? Double { rawAlpha = d }
+        else if let s = body["alpha"] as? String, let d = Double(s.replacingOccurrences(of: "%", with: "")) { rawAlpha = d }
+        else { rawAlpha = nil }
+        let colorValue = body["color"]
+        guard rawAlpha != nil || colorValue != nil else { return .error("Missing alpha or color", status: 400) }
+        let select = (body["select"] as? Bool) ?? true
+        return await MainActor.run {
+            let parts = store.viewportParts
+            let keys = store.mesh?.partKeys ?? []
+            guard let match = PartOpacity.match(part, in: parts, keys: keys) else {
+                return .error("No part named \(part). Parts: \(parts.map(\.name).joined(separator: ", "))", status: 404)
+            }
+            if let rawAlpha { store.setPartOpacity(id: match.id, alpha: PartOpacity.normalizeInput(rawAlpha)) }
+            if let name = colorValue as? String {
+                guard let rgb = PartPalette.rgb(named: name) else {
+                    return .error("Unknown color \(name). Use a name like Steel Blue, Amber, Emerald, or #RRGGBB.", status: 400)
+                }
+                store.setPartColor(id: match.id, rgb: rgb)
+            } else if let arr = colorValue as? [Double], arr.count >= 3 {
+                store.setPartColor(id: match.id, rgb: arr.map { $0 > 1 ? $0 / 255 : $0 })
+            } else if let arr = colorValue as? [Any] {
+                let nums = arr.compactMap { ($0 as? Double) ?? ($0 as? Int).map(Double.init) }
+                if nums.count >= 3 { store.setPartColor(id: match.id, rgb: nums.map { $0 > 1 ? $0 / 255 : $0 }) }
+            }
+            if select { store.selectViewportPart(id: match.id) }
+            return .json(store.partOpacityReport())
+        }
+    }
+
+    static func partsOpacityReset(_ request: IPCRequest) async -> IPCResponse {
+        guard let store = await MainActor.run(body: { CADStore.shared }) else {
+            return .error("AIcad store is not ready", status: 503)
+        }
+        return await MainActor.run {
+            store.resetAllPartOpacities()
+            return .json(store.partOpacityReport())
+        }
+    }
+
+    /// POST /parts/select {"part": "Transmission"} or {"part": null} to deselect.
+    static func partsSelect(_ request: IPCRequest) async -> IPCResponse {
+        guard let store = await MainActor.run(body: { CADStore.shared }) else {
+            return .error("AIcad store is not ready", status: 503)
+        }
+        let body = jsonBody(request) ?? [:]
+        let part = body["part"] as? String
+        return await MainActor.run {
+            guard let part, !part.isEmpty else {
+                store.selectViewportPart(id: nil)
+                return .json(store.partOpacityReport())
+            }
+            let parts = store.viewportParts
+            guard let match = PartOpacity.match(part, in: parts, keys: store.mesh?.partKeys ?? []) else {
+                return .error("No part named \(part)", status: 404)
+            }
+            store.selectViewportPart(id: match.id)
+            return .json(store.partOpacityReport())
         }
     }
 }

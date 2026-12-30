@@ -71,6 +71,7 @@ extension CADStore {
     /// Loads the active tab record into the live editor state.
     func loadActiveTab() {
         guard let tab = activeTab else { return }
+        resetPartOpacityForTabChange()
         let runtime = tabRuntime[tab.id] ?? TabRuntimeState()
         project.scadCode = tab.scadCode
         messages = tab.messages

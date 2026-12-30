@@ -214,6 +214,7 @@ extension CADStore {
         var errors: [String] = []
         var changed: [UUID] = []
         var requestedSelection: UUID?
+        var mockupAutoSelectID: UUID?
         var sawCreate = false
 
         for (index, action) in actions.enumerated() {
@@ -271,6 +272,10 @@ extension CADStore {
                 }
                 if action.isMockup == true || action.action == "create_mockup" {
                     markMockup(tabID: id, isMockup: true)
+                    // Always bring a new temporary mockup to the front so the "Is this right?" banner is visible,
+                    // even if AI wrote "select": false or the user looked at another tab meanwhile.
+                    requestedSelection = id
+                    mockupAutoSelectID = id
                     descriptions.append("This is a temporary Mockup tab — please check it: Is this right? [Yes ✓] [No ✗] [Other comments…]")
                 } else if action.isMockup == false {
                     markMockup(tabID: id, isMockup: false)
@@ -313,7 +318,10 @@ extension CADStore {
         }
 
         if !isCancelled() {
-            if let target = requestedSelection, activeTabID != target, !userLeftOrigin {
+            if let mockup = mockupAutoSelectID, tabs.contains(where: { $0.id == mockup }) {
+                requestedSelection = mockup
+            }
+            if let target = requestedSelection, activeTabID != target, !userLeftOrigin || target == mockupAutoSelectID {
                 _ = await selectTab(id: target)
             }
             if render {
