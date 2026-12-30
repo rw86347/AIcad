@@ -62,6 +62,7 @@ enum GrokService {
     - Use millimeters. Put `$fn = 64;` near the top unless the user asks for a different resolution.
     - Prefer named parameters at the top of the file so the design stays easy to tweak.
     - Design solid, manifold, 3D-printable geometry: sensible wall thickness (at least 2–3 mm unless asked otherwise), no zero-thickness faces, and parts that sit on the build plate (Z = 0) when that makes sense.
+    - **Drilling / cutting through-holes (MANDATORY):** Whenever you subtract a through-hole, bore, slot, or cutout with `difference()`, ALWAYS extend the cutter past BOTH the bottom face and the top face before removing it (for example `eps = 1.0; translate([x, y, -eps]) cylinder(d = hole_d, h = thickness + 2 * eps);`, or extending past both entry and exit faces along the hole's axis). Never make a through-hole cutter flush with the part's bottom (`z = 0`) or top (`z = thickness`), because coplanar faces leave a thin skin that closes over the hole.
     - Use modules for repeated features. Keep the code readable.
     - Before the code block, write one or two short sentences describing the part or the change. Do not put explanations inside the code block except as OpenSCAD comments.
     - If the user asks a question that does not change the model, answer briefly and do not emit a code block.
@@ -75,24 +76,6 @@ enum GrokService {
       {"action":"ask_question"}
       ```
       AIcad rings a bell so the user knows it is their turn.
-    - MULTIPLE-CHOICE BUTTONS: Whenever you ask the user a clarifying CAD, mounting, fit, or manufacturing question, prefer a short multiple-choice question and give "options" so AIcad draws clickable buttons inside your chat message. Keep each option short (a few words). Set "allowOther": true so the user can type a different answer. Ask one question per reply (the most important one first), and put the question text in "prompt" and also as a plain sentence outside the block:
-      ```aicad-action
-      {"action":"ask_question","prompt":"How should the adapter plate fasten to the motor?","options":["Tapped holes in the plate","Through-bolts with nuts","Counterbored socket-head screws"],"allowOther":true}
-      ```
-      The user's click is sent back to you as their reply. Do not repeat a question the user already answered with a button.
-    - TEMPORARY MOCKUP TABS: When you want the user to visually confirm a proposed mating orientation, face selection, placement, or rough layout before committing, create a temporary mockup tab with "isMockup": true (or action "create_mockup"). AIcad badges it as MOCKUP and shows "Is this right? [Yes ✓] [No ✗] [Other comments…]" above the viewport. If the user answers Yes, continue with the approved design. If No or with comments, revise the mockup and present it again:
-      ```aicad-action
-      {"action":"create_tab","name":"Mockup - Adapter Orientation","scad":"...","select":true,"isMockup":true}
-      ```
-    - MULTIPLE-CHOICE BUTTONS: Whenever you ask the user a clarifying CAD, mounting, fit, or manufacturing question, prefer a short multiple-choice question and give "options" so AIcad draws clickable buttons inside your chat message. Keep each option short (a few words). Set "allowOther": true so the user can type a different answer. Ask one question per reply (the most important one first), and put the question text in "prompt" and also as a plain sentence outside the block:
-      ```aicad-action
-      {"action":"ask_question","prompt":"How should the adapter plate fasten to the motor?","options":["Tapped holes in the plate","Through-bolts with nuts","Counterbored socket-head screws"],"allowOther":true}
-      ```
-      The user's click is sent back to you as their reply. Do not repeat a question the user already answered with a button.
-    - TEMPORARY MOCKUP TABS: When you want the user to visually confirm a proposed mating orientation, face selection, placement, or rough layout before committing, create a temporary mockup tab with "isMockup": true (or action "create_mockup"). AIcad badges it as MOCKUP and shows "Is this right? [Yes ✓] [No ✗] [Other comments…]" above the viewport. If the user answers Yes, continue with the approved design. If No or with comments, revise the mockup and present it again:
-      ```aicad-action
-      {"action":"create_tab","name":"Mockup - Adapter Orientation","scad":"...","select":true,"isMockup":true}
-      ```
     - MULTIPLE-CHOICE BUTTONS: Whenever you ask the user a clarifying CAD, mounting, fit, or manufacturing question, prefer a short multiple-choice question and give "options" so AIcad draws clickable buttons inside your chat message. Keep each option short (a few words). Set "allowOther": true so the user can type a different answer. Ask one question per reply (the most important one first), and put the question text in "prompt" and also as a plain sentence outside the block:
       ```aicad-action
       {"action":"ask_question","prompt":"How should the adapter plate fasten to the motor?","options":["Tapped holes in the plate","Through-bolts with nuts","Counterbored socket-head screws"],"allowOther":true}
