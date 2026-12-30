@@ -1,37 +1,41 @@
-# AIcad To-Do & Roadmap
-
-**Project location:** `/Users/rwilson/Dropbox/dev/AIcad/`
+# AIcad To-Do List
 
 ## Completed
-- [x] Native M1 macOS SwiftUI + SceneKit GUI (`AIcad.app`) powered by OpenSCAD
-- [x] Auto-load Grok API key from `~/.ssh/openAI.keys` (`grok key:`), live SSE streaming (thoughts + OpenSCAD code), spinner, ticking timer, and Cancel button
-- [x] Automatic visual self-review (sends 3D render back to Grok) + manual **Review Render** button
-- [x] Permanent OpenSCAD best practices in Grok's system prompt (cubic Bézier + `rotate_extrude`, continuous `polyhedron()` over stacked `hull()` slices, clean fillets/parametrization)
-- [x] Smooth curved-surface shading in the 3D viewport (while keeping sharp edges crisp)
-- [x] Local HTTP IPC server on `127.0.0.1:47821` for Grok Bot control & PNG snapshots
-- [x] Persistent infinite undo/redo + full chat/project context saved in `.aicad.json` beside `.scad`
-- [x] External 3D model import for add/subtract (`File → Import Model… ⌘I` + drag-and-drop: `.stl`, `.obj`, `.3mf`, `.off`, `.amf`, `.svg`, `.dxf`)
-- [x] Color-coded glowing 3D laser dots (red, green, blue, yellow, cyan, magenta, orange) + macOS bell chime + **Looks Good / Undo & Adjust** confirmation bar
-- [x] Multi-tab object workspaces (`+`, rename, duplicate, close) with automatic `parts/<slug>.scad` cross-tab reuse (`Cat`, `Cow`, `Cow minus Cat` verified)
+- [x] Native macOS SwiftUI + SceneKit GUI wrapping OpenSCAD (`--enable=manifold`) with live SSE streaming, spinner/timer, Cancel, and Visual Self-Review
+- [x] Permanent OpenSCAD best-practices prompt (Bézier + `rotate_extrude`, smooth shading, manifold solids)
+- [x] External model import (`File → Import Model… ⌘I`, drag-and-drop): `.stl`, `.obj`, `.3mf`, `.off`, `.amf`, `.svg`, `.dxf`, `.ply`, `.usdz`, `.glb`/`.gltf`
+- [x] Color-coded glowing laser dots with movable placement + **Done ✓** confirmation, plus **open-space 3D crosshair dots** (`snap_to_surface: false`) for hollow bores/splines
+- [x] AI-placed laser dots (`place_pin`) with nearest-triangle surface snapping and human-readable chat explanations
+- [x] Multi-tab object workspaces (`parts/<slug>.scad` reusable modules) + AI `create_tab` (multi-action) + permanent mechanical-CAD rules
+- [x] Multi-color tab overlay + **Move Overlay** hand drag, X/Y/Z axis locks, arrow-key nudging, and full tab min/max bounds
+- [x] **File → Open Recent** submenu + **Enter** to submit in chat (`⇧↩` newline)
+- [x] Standalone pure-Swift `AIcad2D` AutoCAD R2000 (`.dxf`) wire-EDM engine & matched NEMA-23 motor + planetary transmission STLs
+- [x] Local git repository initialized on `main` with API-key/secret `.gitignore` & pre-commit scanning
 
 ## In Progress Now
-- [ ] **Movable laser dots with explicit Done button:** click/drag to reposition a laser dot across the 3D surface while orbiting freely, and only send to Grok when you click **Done**
-- [ ] **Multi-color tab overlay + Mouse Hand drag-to-place:** overlay another tab in a contrasting translucent color, drag/rotate/scale it with the mouse, and send the exact `translate/rotate/scale` straight back to Grok
-- [ ] **Full tab min/max bounds** passed to Grok for accurate first-try cross-tab alignment
-- [ ] **More 3D scanner formats in File → Import Model… (`⌘I`):** `.ply` (ASCII & binary), `.usdz` (Apple ModelIO), and `.glb`/`.gltf`
-- [ ] **2D CAD / AutoCAD `.dxf` & 3D-to-2D Inference Engine (standalone module):**
-  - Wire-EDM-ready AutoCAD R2000 `.dxf` writer (true `CIRCLE`, `ARC`, `LINE`, `LWPOLYLINE` entities)
-  - Laser-dot auto-centering & snapping (exact hole center, shaft/boss center, mating plane, bolt circle / PCD)
-  - Cross-tab 3D-to-2D point-touching constraint solver + bolt-hole collision checker
-  - Classic AutoCAD **green-on-black** 2D CAD view + matching-size motor & transmission test pair
+- [ ] **3D Mesh Touch/Contact Analysis & Automatic Mating-Face Hole Extraction** — pairwise gap/touch/overlap detection (live overlay badge + AI context) and plane-sliced circle fitting for exact bolt-hole, bore, and boss coordinates on both mating faces
 
 ## Up Next
-- [ ] **Integrate the 2D CAD / DXF & 3D-to-2D Inference Engine into `AIcad.app`:**
-  - Native 2D green-on-black CAD viewport tab mode inside `AIcad`
-  - AI commands to fix/center user laser dots on holes, bores, mating faces, and bolt circles
-  - Cross-tab Motor + Transmission → inferred 2D Adapter Plate workflow with 3D sandwich preview
-- [ ] **Full Export Menu (`File → Export…`):**
-  - 2D: `.dxf` (wire EDM / AutoCAD), `.svg`, and **1:1 scale printable `.pdf`** shop-floor check sheet
-  - 3D: `.stl` (existing), `.3mf`, `.obj`
-  - Optional future CNC tier: `.step` / `.stp` via FreeCAD or OpenCASCADE
-- [ ] **Polish & Docs:** update `README.md` with all new features, shortcuts, and IPC endpoints
+- [ ] **Industry-Standard CAD Fit-Test Suite ("Mechanical Unit Testing") + "AI" UI Rename**
+  - Strict GD&T datum order: Datum A (mating faces) → Datum B (coaxial centering gate `< 0.05 mm` before trusting bolt touch pattern) → Datum C (clocking & bolt fit-test)
+  - ISO 273 bolt clearances & ISO 4762 full socket-head / hex-nut wrench envelopes (plus counterbore/tapped-hole flags when opposing flanges overlap)
+  - Edge distance (`>= 1.5D`) and solid steel web ligament (`>= max(1.0D, 3.0 mm)`) checks for wire-EDM
+  - Automatic clocking/rotation optimizer (`0°..360°`) + flush contact & solid interference checks
+  - Built-in `run_fit_test` tool + closed-loop AI self-fix + end-to-end verified 3/8" steel Motor-to-Transmission Adapter Plate & Assembly
+  - Rename all user-facing "Grok" labels in `AIcad` UI to **AI**
+- [ ] **Temporary Mockup Tabs with Interactive Confirmation (`[Yes] [No] [Other comments]`)**
+  - Let the AI create a temporary `Mockup` tab to visually confirm mating orientation, face selection, or rough layout, ring the bell, and show an inline **`Is this right? [Yes ✓] [No ✗] [Other comments…]`** bar (auto-cleaning or promoting the temp tab on approval)
+- [ ] **Organic Angled/Curved Adapter Toolkit (`aicad_std.scad` + 3D Frames + Curved Fit-Tests)**
+  - Built-in manifold-guaranteed OpenSCAD library (`lib/aicad_std.scad`): `loft_between_frames` (morphing square-to-round along 3D Bézier/arc spine), `hollow_loft` (uniform wall thickness), `flange_on_frame`, and smooth `blend_fillet` / structural gussets
+  - Automatic 3D Mating-Frame extraction (`origin + normal + up`, span distance, bend angle, local 2D hole frames) + optional interactive bend-radius handle
+  - Curved-adapter fit-tests: bolt-insertion & socket-wrench approach clearance along each flange normal, minimum wall thickness / inside-bend pinch check, internal clearance ball-sweep (for hollow ducts/tubes), and manufacturing-mode check (3D print/cast/5-axis vs. 2D wire-EDM/sheet metal)
+- [ ] **Integrate 2D Green-on-Black AutoCAD `.dxf` Tab Mode into `AIcad.app`**
+  - Wire `AIcad2D` (`DXFEngine`, `LaserDotRefiner`, `AdapterPlateSolver`) into `Sources/AIcad/` with native green-on-black 2D viewport & AI laser-dot centering commands
+- [ ] **Full `File → Export…` Menu**
+  - 2D: `.dxf` (AutoCAD R2000 wire-EDM), `.svg`, 1:1 scale printable `.pdf` shop check sheet
+  - 3D: `.stl`, `.3mf`, `.obj` (and optional `.step` later for CNC milling)
+- [ ] **Update `README.md`** with all features, keyboard shortcuts, CAD rules, and IPC endpoints
+- [ ] **CT-Scan Cross-Section Slicer & Spline/Depth Mapper**
+  - Interactive live cross-section slider (along X, Y, Z, or any mating-frame normal) + AI `ct_scan` slice-stack tool to slice through motors, recessed couplings, and transmissions at fine depth steps
+  - Automatic polar profile & FFT tooth-count analysis on spline slices: major diameter (OD), minor/root diameter (ID), pitch diameter, tooth count, and axial start/end engagement depth
+  - Stepped-bore / shoulder-depth detector (bearing registers, pilot depths, blind floors) feeding directly into coupler shafts, mounting plates, and wire-EDM `.dxf` profiles

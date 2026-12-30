@@ -106,7 +106,7 @@ extension CADStore {
             }
         }
 
-        let png = Drawing2DRenderer.renderPNG(doc)
+        let png = await Task.detached(priority: .userInitiated) { Drawing2DRenderer.renderPNG(doc) }.value
         let tabName = "2D Drawing"
         let tabIndex: Int
         if let existing = tabs.firstIndex(where: { $0.drawing2D != nil || $0.name.caseInsensitiveCompare(tabName) == .orderedSame }) {

@@ -219,7 +219,7 @@ enum Drawing2DExtractor {
                 label = String(format: "BORE Ø%.2f", item.diameter)
             } else {
                 kind = "hole"
-                label = String(format: "H%d Ø%.2f", holeIdx, item.diameter)
+                label = "H\(holeIdx) " + String(format: "Ø%.2f", item.diameter)
             }
             holes.append(Drawing2DHole(
                 id: holeIdx,
@@ -241,7 +241,7 @@ enum Drawing2DExtractor {
             "NON-CUT LAYERS: CENTERLINES + DIMENSIONS (HIDE IN CAM BEFORE CUTTING)"
         ]
         for bc in boltCircles {
-            notes.append(String(format: "BOLT PATTERN: %d × Ø%.2f MM ON PCD %.2f MM", bc.holeCount, bc.holeDiameterMm, bc.pcdMm))
+            notes.append("BOLT PATTERN: \(bc.holeCount) × " + String(format: "Ø%.2f MM ON PCD %.2f MM", bc.holeDiameterMm, bc.pcdMm))
         }
 
         return Drawing2DDocument(
@@ -308,7 +308,7 @@ enum Drawing2DExtractor {
                 guard let x = num(h["x"]), let y = num(h["y"]),
                       let d = num(h["diameter_mm"] ?? h["diameter"] ?? h["d"]), d > 0 else { continue }
                 let kind = (h["kind"] as? String) ?? "hole"
-                let label = (h["label"] as? String) ?? String(format: "H%d Ø%.2f", idx, d)
+                let label = (h["label"] as? String) ?? "H\(idx) " + String(format: "Ø%.2f", d)
                 holes.append(Drawing2DHole(
                     id: idx,
                     center: Drawing2DPoint(x, y),
@@ -382,7 +382,7 @@ enum Drawing2DExtractor {
                 pcdMm: pcd,
                 holeDiameterMm: round4(avgD),
                 holeCount: g.count,
-                label: String(format: "%d× Ø%.2f · PCD %.2f", g.count, avgD, pcd)
+                label: "\(g.count)× " + String(format: "Ø%.2f · PCD %.2f", avgD, pcd)
             ))
         }
         return result.sorted { $0.holeDiameterMm > $1.holeDiameterMm }
@@ -525,7 +525,7 @@ enum WireEDMDXFWriter {
 
         var nextHandle: UInt32 = 0x100
         func allocHandle() -> String {
-            let h = String(format: "%X", nextHandle)
+            let h = String(nextHandle, radix: 16, uppercase: true)
             nextHandle += 1
             return h
         }
@@ -757,7 +757,7 @@ enum WireEDMDXFWriter {
         emitText(layer: "DIMENSIONS", pos: Drawing2DPoint(b.minX, noteY), height: textH, text: summaryHeader)
         noteY -= textH * 1.6
         for bc in doc.boltCircles {
-            let line = String(format: "PCD %.2f mm: %d x DIA %.2f mm", bc.pcdMm, bc.holeCount, bc.holeDiameterMm)
+            let line = String(format: "PCD %.2f mm: ", bc.pcdMm) + "\(bc.holeCount) x " + String(format: "DIA %.2f mm", bc.holeDiameterMm)
             emitText(layer: "DIMENSIONS", pos: Drawing2DPoint(b.minX, noteY), height: textH * 0.85, text: line)
             noteY -= textH * 1.4
         }

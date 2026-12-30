@@ -248,7 +248,7 @@ enum Drawing2DRenderer {
         let maxTableRows = min(doc.holes.count, 26)
         for hole in doc.holes.prefix(maxTableRows) {
             let tag = hole.kind == "bore" ? "BORE" : (hole.kind == "cutout" ? "CUT " : "HOLE")
-            let row = String(format: "H%-2d     %@   %6.2f  %+7.2f   %+7.2f", hole.id, tag, hole.diameterMm, hole.center.x, hole.center.y)
+            let row = "H" + String(hole.id).padding(toLength: 2, withPad: " ", startingAt: 0) + "     " + tag.padding(toLength: 4, withPad: " ", startingAt: 0) + String(format: "   %6.2f  %+7.2f   %+7.2f", hole.diameterMm, hole.center.x, hole.center.y)
             let rowColor = hole.kind == "bore" ? cyanNS : greenBright
             drawText(row, at: CGPoint(x: panelX + 16, y: curY), size: 12, color: rowColor, bold: false, mono: true)
             curY -= 20

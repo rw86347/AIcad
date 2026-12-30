@@ -131,7 +131,7 @@ struct ChatPaneView: View {
     private var messageList: some View {
         ScrollViewReader { proxy in
             ScrollView {
-                LazyVStack(alignment: .leading, spacing: 10) {
+                VStack(alignment: .leading, spacing: 10) {
                     if store.messages.isEmpty {
                         emptyState
                     }
@@ -151,11 +151,6 @@ struct ChatPaneView: View {
                     withAnimation {
                         proxy.scrollTo(last.id, anchor: .bottom)
                     }
-                }
-            }
-            .onChange(of: store.liveReply.count + store.liveReasoning.count) { _, _ in
-                if store.isSending {
-                    proxy.scrollTo("aicad-live-stream", anchor: .bottom)
                 }
             }
         }
@@ -363,23 +358,13 @@ private struct LiveStreamView: View {
         VStack(alignment: .leading, spacing: 8) {
             if !store.liveReasoning.isEmpty {
                 DisclosureGroup(isExpanded: $store.showThinking) {
-                    ScrollViewReader { proxy in
-                        ScrollView {
-                            Text(store.liveReasoning)
-                                .font(.caption)
-                                .foregroundStyle(.secondary)
-                                .textSelection(.enabled)
-                                .frame(maxWidth: .infinity, alignment: .leading)
-                            Color.clear.frame(height: 1).id("thinking-bottom")
-                        }
-                        .frame(maxHeight: 140)
-                        .onChange(of: store.liveReasoning.count) { _, _ in
-                            proxy.scrollTo("thinking-bottom", anchor: .bottom)
-                        }
-                    }
+                    Text(thinkingTail(store.liveReasoning))
+                        .font(.caption)
+                        .foregroundStyle(.secondary)
+                        .frame(maxWidth: .infinity, alignment: .leading)
+                        .lineLimit(8)
                 } label: {
                     HStack(spacing: 6) {
-                        ProgressView().controlSize(.small)
                         Text(store.liveReply.isEmpty ? "Thinking…" : "Thoughts")
                             .font(.caption.weight(.semibold))
                     }
@@ -392,15 +377,25 @@ private struct LiveStreamView: View {
                     Text("AI · writing…")
                         .font(.caption2.weight(.semibold))
                         .foregroundStyle(.secondary)
-                    Text(store.liveReply)
+                    Text(liveReplyTail(store.liveReply))
                         .font(.system(.callout, design: .monospaced))
-                        .textSelection(.enabled)
+                        .lineLimit(12)
                 }
                 .padding(10)
                 .background(Color(nsColor: .controlBackgroundColor), in: RoundedRectangle(cornerRadius: 10))
             }
         }
     }
+    private func thinkingTail(_ text: String) -> String {
+        if text.count <= 1200 { return text }
+        return "…" + String(text.suffix(1200))
+    }
+
+    private func liveReplyTail(_ text: String) -> String {
+        if text.count <= 2000 { return text }
+        return "…" + String(text.suffix(2000))
+    }
+
 }
 
 private struct MessageBubble: View {

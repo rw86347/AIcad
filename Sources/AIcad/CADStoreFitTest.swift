@@ -129,7 +129,8 @@ extension CADStore {
                 history.append(ChatMessage(role: .user, text: fixPrompt))
                 let currentCode = project.scadCode
                 let context = grokContextText()
-                let reply = try await GrokService.complete(
+                let reply = try await Task.detached(priority: .userInitiated) {
+                    try await GrokService.complete(
                     apiKey: apiKey,
                     model: model,
                     endpoint: endpoint,
@@ -142,7 +143,8 @@ extension CADStore {
                         Task { @MainActor in CADStore.shared?.appendReply(delta) }
                     },
                     contextText: context
-                )
+                    )
+                }.value
                 isSending = false
                 liveReasoning = ""
                 liveReply = ""

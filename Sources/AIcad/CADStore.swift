@@ -22,6 +22,9 @@ final class CADStore: ObservableObject {
     @Published var lastLog = ""
     /// When the current Grok/OpenSCAD activity started, for the live elapsed timer.
     @Published var activityStartDate: Date?
+    /// Ticks once a second while AI or a render is running, so the activity label can show elapsed time without TimelineView.
+    @Published var activityClock: Date = Date()
+    private var activityClockTask: Task<Void, Never>?
     /// Human-readable label for what AIcad is doing right now.
     @Published var activeStage: String = ""
     /// Live reasoning tokens streamed from Grok while it thinks.
@@ -353,30 +356,79 @@ final class CADStore: ObservableObject {
         Task { await askGrok() }
     }
 
+    private var pendingReasoning = ""
+    private var pendingReply = ""
+    private var streamFlushScheduled = false
+
     func appendReasoning(_ delta: String) {
         guard isSending else { return }
-        liveReasoning += delta
-        if activeStage.hasPrefix("Asking AI") {
-            activeStage = "AI is thinking (\(settings.model))…"
-        }
+        pendingReasoning += delta
+        scheduleStreamFlush()
     }
 
     func appendReply(_ delta: String) {
         guard isSending else { return }
-        liveReply += delta
-        let stage = "AI is writing the reply (\(settings.model))…"
-        if activeStage != stage {
-            activeStage = stage
-            statusText = stage
+        pendingReply += delta
+        scheduleStreamFlush()
+    }
+
+    private func scheduleStreamFlush() {
+        guard !streamFlushScheduled else { return }
+        streamFlushScheduled = true
+        Task { @MainActor [weak self] in
+            try? await Task.sleep(nanoseconds: 300_000_000)
+            self?.flushStreamBuffers()
+        }
+    }
+
+    func flushStreamBuffers() {
+        streamFlushScheduled = false
+        guard isSending else {
+            pendingReasoning = ""
+            pendingReply = ""
+            return
+        }
+        if !pendingReasoning.isEmpty {
+            liveReasoning += pendingReasoning
+            pendingReasoning = ""
+            if activeStage.hasPrefix("Asking AI") {
+                activeStage = "AI is thinking (\(settings.model))…"
+            }
+        }
+        if !pendingReply.isEmpty {
+            liveReply += pendingReply
+            pendingReply = ""
+            let stage = "AI is writing the reply (\(settings.model))…"
+            if activeStage != stage {
+                activeStage = stage
+                statusText = stage
+            }
         }
     }
 
     func beginStage(_ stage: String) {
         if activityStartDate == nil || activeStage != stage {
             activityStartDate = Date()
+            activityClock = Date()
         }
         activeStage = stage
         statusText = stage
+        startActivityClock()
+    }
+
+    private func startActivityClock() {
+        guard activityClockTask == nil else { return }
+        activityClockTask = Task { @MainActor [weak self] in
+            while !Task.isCancelled {
+                try? await Task.sleep(nanoseconds: 1_000_000_000)
+                guard let self, !Task.isCancelled else { return }
+                if !self.isSending && !self.isRendering && !self.isRunningFitTest && !self.isRunningHoleVerification {
+                    self.activityClockTask = nil
+                    return
+                }
+                self.activityClock = Date()
+            }
+        }
     }
 
     func endActivity() {
@@ -429,7 +481,7 @@ final class CADStore: ObservableObject {
         do {
             liveReasoning = ""
             liveReply = ""
-            let task = Task {
+            let task = Task.detached(priority: .userInitiated) {
                 try await GrokService.complete(
                     apiKey: key,
                     model: model,
@@ -665,7 +717,7 @@ final class CADStore: ObservableObject {
         liveReply = ""
 
         do {
-            let task = Task {
+            let task = Task.detached(priority: .userInitiated) {
                 try await GrokService.complete(
                     apiKey: key,
                     model: model,
@@ -680,7 +732,7 @@ final class CADStore: ObservableObject {
                     },
                     reviewImagePNG: image,
                     reviewPrompt: prompt,
-                    contextText: grokContextText()
+                    contextText: self.grokContextText()
                 )
             }
             grokTask = task

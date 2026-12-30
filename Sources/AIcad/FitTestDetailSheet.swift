@@ -31,7 +31,7 @@ struct FitTestDetailSheet: View {
 
             // Assertion list
             ScrollView {
-                LazyVStack(alignment: .leading, spacing: 10) {
+                VStack(alignment: .leading, spacing: 10) {
                     if let clocking = report.clocking {
                         HStack(spacing: 8) {
                             Image(systemName: "arrow.triangle.2.circlepath")
