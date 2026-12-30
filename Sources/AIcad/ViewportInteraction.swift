@@ -253,3 +253,233 @@ extension AIcadSCNView {
         return nil
     }
 }
+
+
+// MARK: - Laser-Dot Hit Testing, Grab-to-Drag, Grab-to-Transform Part, and Right-Click Placement
+
+enum PinHitTarget: Equatable {
+    case pending
+    case placed(UUID)
+}
+
+extension AIcadSCNView {
+    /// Hit-tests rendered laser dots (including their generous invisible hit-spheres).
+    func pinHit(at point: NSPoint) -> PinHitTarget? {
+        let hits = hitTest(point, options: [
+            .searchMode: SCNHitTestSearchMode.all.rawValue,
+            .ignoreHiddenNodes: true
+        ])
+        for hit in hits {
+            var current: SCNNode? = hit.node
+            while let n = current {
+                if let name = n.name {
+                    if name == "pin:pending" || name == "pendingLaser" {
+                        return .pending
+                    }
+                    if name.hasPrefix("pin:"),
+                       let uuid = UUID(uuidString: String(name.dropFirst(4))) {
+                        return .placed(uuid)
+                    }
+                }
+                current = n.parent
+            }
+        }
+        return nil
+    }
+
+    /// Hits the active model at a view point and returns OpenSCAD coordinates, normal, and owning ViewportPart ID/name.
+    func modelHitWithPart(at point: NSPoint, store: CADStore) -> (point: SIMD3<Double>, normal: SIMD3<Double>, partID: String?, partName: String?)? {
+        let hits = hitTest(point, options: [
+            .searchMode: SCNHitTestSearchMode.all.rawValue,
+            .ignoreHiddenNodes: true
+        ])
+        guard let hit = hits.first(where: { AIcadSCNView.isModelNode($0.node) }) else { return nil }
+        var local = hit.localCoordinates
+        var normal = hit.localNormal
+        if let parent = hit.node.parent, !simd_equal(hit.node.simdTransform, matrix_identity_float4x4) {
+            local = parent.convertPosition(local, from: hit.node)
+            normal = parent.convertVector(normal, from: hit.node)
+        }
+        let p = ModelCoordinates.openSCADPoint(
+            fromGeometryLocal: SIMD3(Double(local.x), Double(local.y), Double(local.z)),
+            placement: store.placement
+        )
+        let n = ModelCoordinates.openSCADNormal(fromGeometryLocal: SIMD3(Double(normal.x), Double(normal.y), Double(normal.z)))
+        let pid = partID(for: hit.node, store: store)
+        let pname = pid.flatMap { id in store.viewportParts.first(where: { $0.id == id })?.name }
+        return (p, n, pid, pname)
+    }
+
+    /// Returns the ViewportPart.id directly under a view point (ignoring hidden nodes and laser dots).
+    func visiblePartID(at point: NSPoint, store: CADStore) -> String? {
+        let hits = hitTest(point, options: [
+            .searchMode: SCNHitTestSearchMode.all.rawValue,
+            .ignoreHiddenNodes: true
+        ])
+        return hits.lazy.compactMap { self.partID(for: $0.node, store: store) }.first
+    }
+
+    /// Unit view direction from camera toward \`openSCADPoint\` in OpenSCAD coordinates.
+    func openSCADViewDirection(toward openSCADPoint: SIMD3<Double>, store: CADStore) -> SIMD3<Double> {
+        if let camera = pointOfView {
+            let c = camera.presentation.worldPosition
+            let camOpenSCAD = ModelCoordinates.openSCADPoint(
+                fromSceneWorld: SIMD3<Double>(Double(c.x), Double(c.y), Double(c.z)),
+                placement: store.placement
+            )
+            let d = openSCADPoint - camOpenSCAD
+            if simd_length(d) > 1e-9 { return simd_normalize(d) }
+        }
+        return SIMD3(0, 0, -1)
+    }
+
+    // MARK: Grab-to-Drag Laser Dot
+
+    func beginPinGrab(target: PinHitTarget, at point: NSPoint, store: CADStore) -> Bool {
+        let pin: PinPoint?
+        switch target {
+        case .pending: pin = store.pendingPin
+        case .placed(let id): pin = store.pins.first(where: { $0.id == id })
+        }
+        guard let pin else { return false }
+        let origin = SIMD3<Double>(pin.x, pin.y, pin.z)
+        let r = openSCADRay(at: point, store: store)
+        let viewDir = openSCADViewDirection(toward: origin, store: store)
+        let planeNormal = ViewportDragMath.axisDragPlaneNormal(axisLock: store.pinAxisLock, viewDirection: viewDir)
+        let startHit = FloatingPinGeometry.intersection(origin: r.origin, direction: r.direction, planePoint: origin, planeNormal: planeNormal) ?? origin
+        grabbedPinTarget = target
+        pinGrabOrigin = origin
+        pinGrabStartHit = startHit
+        pinGrabPlaneNormal = planeNormal
+        pinGrabWasFloating = pin.floating
+        pinGrabMoved = false
+        window?.makeFirstResponder(self)
+        return true
+    }
+
+    func continuePinGrab(at point: NSPoint, store: CADStore) {
+        guard let target = grabbedPinTarget else { return }
+        pinGrabMoved = true
+        let lock = store.pinAxisLock
+
+        // Free lock + non-floating pin over a visible part surface: slide smoothly along the surface.
+        if lock == .free && !pinGrabWasFloating, let hit = modelHitWithPart(at: point, store: store) {
+            switch target {
+            case .pending:
+                store.setPendingPin(openSCAD: hit.point, normal: hit.normal, partID: hit.partID, partName: hit.partName, floating: false)
+            case .placed(let id):
+                store.movePlacedPin(id: id, openSCAD: hit.point, normal: hit.normal, partID: hit.partID, partName: hit.partName, floating: false)
+            }
+            return
+        }
+
+        // Axis-locked (X/Y/Z) OR floating / dragged into open space: project onto the drag plane & filter by lock.
+        let r = openSCADRay(at: point, store: store)
+        guard let hit = FloatingPinGeometry.intersection(
+            origin: r.origin, direction: r.direction,
+            planePoint: pinGrabOrigin, planeNormal: pinGrabPlaneNormal
+        ) else { return }
+        let moved = ViewportDragMath.pinDragPosition(origin: pinGrabOrigin, rawDelta: hit - pinGrabStartHit, axisLock: lock)
+        switch target {
+        case .pending:
+            let n = store.pendingPin.map { SIMD3($0.normalX, $0.normalY, $0.normalZ) } ?? SIMD3(0, 0, 1)
+            store.setPendingPin(openSCAD: moved, normal: n, floating: true)
+        case .placed(let id):
+            store.movePlacedPin(id: id, openSCAD: moved, floating: true)
+        }
+    }
+
+    func endPinGrab(store: CADStore) {
+        defer {
+            grabbedPinTarget = nil
+            pinGrabMoved = false
+        }
+        guard pinGrabMoved, case .placed(let id) = grabbedPinTarget else { return }
+        store.commitPlacedPinMove(id: id)
+    }
+
+    // MARK: Grab-to-Rotate / Slide / Resize Selected Part
+
+    func beginPartGrab(partID: String, at point: NSPoint, store: CADStore) {
+        grabbedPartID = partID
+        partGrabStartPoint = point
+        partGrabStartTransform = store.partTransform(for: partID)
+        partGrabMoved = false
+
+        let center = store.partCenter(for: partID)
+        let r = openSCADRay(at: point, store: store)
+        let viewDir = openSCADViewDirection(toward: center, store: store)
+        let pinLock: PinAxisLock = {
+            switch store.partTransformAxis {
+            case .free: return .free
+            case .x: return .x
+            case .y: return .y
+            case .z: return .z
+            }
+        }()
+        let planeNormal = ViewportDragMath.axisDragPlaneNormal(axisLock: pinLock, viewDirection: viewDir)
+        partGrabPlanePoint = center
+        partGrabPlaneNormal = planeNormal
+        partGrabStartHit = FloatingPinGeometry.intersection(origin: r.origin, direction: r.direction, planePoint: center, planeNormal: planeNormal) ?? center
+        window?.makeFirstResponder(self)
+    }
+
+    func continuePartGrab(at point: NSPoint, store: CADStore) {
+        guard let partID = grabbedPartID, store.selectedPartID == partID else { return }
+        let dx = Double(point.x - partGrabStartPoint.x)
+        let dy = Double(point.y - partGrabStartPoint.y)
+        if hypot(dx, dy) > 2 { partGrabMoved = true }
+
+        var worldDelta = SIMD3<Double>.zero
+        if store.partTransformMode == .slide {
+            let r = openSCADRay(at: point, store: store)
+            if let hit = FloatingPinGeometry.intersection(
+                origin: r.origin, direction: r.direction,
+                planePoint: partGrabPlanePoint, planeNormal: partGrabPlaneNormal
+            ) {
+                worldDelta = hit - partGrabStartHit
+            }
+        }
+        let updated = ViewportDragMath.applyPartGrab(
+            base: partGrabStartTransform,
+            mode: store.partTransformMode,
+            axis: store.partTransformAxis,
+            screenDeltaX: dx,
+            screenDeltaY: dy,
+            worldDelta: worldDelta
+        )
+        store.partTransforms[partID] = updated
+        store.partTransformRevision += 1
+    }
+
+    func endPartGrab() {
+        grabbedPartID = nil
+        partGrabMoved = false
+    }
+
+    // MARK: Right-Click Laser Dot Placement & Editing
+
+    func handleRightClickUp(at point: NSPoint, downPoint: NSPoint, store: CADStore) {
+        // Ignore right-drags so right-drag camera navigation stays intact.
+        guard hypot(point.x - downPoint.x, point.y - downPoint.y) < 4 else { return }
+        // 1. Right-click on an existing or pending laser dot -> open Fine-Tune & Name modal for it.
+        if let hit = pinHit(at: point) {
+            switch hit {
+            case .placed(let id):
+                store.beginEditingExistingPin(id: id)
+            case .pending:
+                store.showPinFineTuneModal = true
+            }
+            return
+        }
+        // 2. Right-click on a visible 3D part surface -> stage a new laser dot and open the modal.
+        if let surface = modelHitWithPart(at: point, store: store) {
+            store.beginRightClickPin(
+                openSCAD: surface.point,
+                normal: surface.normal,
+                partID: surface.partID,
+                partName: surface.partName
+            )
+        }
+    }
+}

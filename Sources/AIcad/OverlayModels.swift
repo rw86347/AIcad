@@ -201,7 +201,7 @@ struct PendingPinFlow: Equatable {
     var pending: PinPoint?
 
     /// Places the pending dot, or moves it (keeping its id, label, and color) if one is already pending.
-    mutating func placeOrMove(label: String, color: String, x: Double, y: Double, z: Double, normalX: Double, normalY: Double, normalZ: Double) {
+    mutating func placeOrMove(label: String, color: String, x: Double, y: Double, z: Double, normalX: Double, normalY: Double, normalZ: Double, partID: String? = nil, partName: String? = nil) {
         if var existing = pending {
             existing.x = x
             existing.y = y
@@ -209,9 +209,11 @@ struct PendingPinFlow: Equatable {
             existing.normalX = normalX
             existing.normalY = normalY
             existing.normalZ = normalZ
+            if let partID { existing.partID = partID }
+            if let partName { existing.partName = partName }
             pending = existing
         } else {
-            pending = PinPoint(label: label, x: x, y: y, z: z, normalX: normalX, normalY: normalY, normalZ: normalZ, color: color)
+            pending = PinPoint(label: label, x: x, y: y, z: z, normalX: normalX, normalY: normalY, normalZ: normalZ, color: color, partID: partID, partName: partName)
         }
     }
 

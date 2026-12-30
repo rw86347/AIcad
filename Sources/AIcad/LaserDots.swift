@@ -245,6 +245,7 @@ enum LaserDotRenderer {
             anchor.addChildNode(label)
             group.addChildNode(anchor)
         }
+        addHitSphere(to: group, radius: max(coreRadius * 3.2, 3.8))
         return group
     }
 
@@ -453,7 +454,25 @@ enum LaserDotRenderer {
             group.addChildNode(anchor)
         }
 
+        addHitSphere(to: group, radius: CGFloat(max(haloRadius * 1.15, 3.5)))
         return group
+    }
+
+    /// Adds a generous invisible hit-test sphere so grabbing a laser dot with the mouse feels effortless.
+    private static func addHitSphere(to group: SCNNode, radius: CGFloat) {
+        let sphere = SCNSphere(radius: radius)
+        sphere.segmentCount = 12
+        let m = SCNMaterial()
+        m.lightingModel = .constant
+        m.diffuse.contents = NSColor.white
+        m.colorBufferWriteMask = []
+        m.writesToDepthBuffer = false
+        m.readsFromDepthBuffer = false
+        sphere.materials = [m]
+        let hitNode = SCNNode(geometry: sphere)
+        hitNode.name = "pin-hit"
+        hitNode.castsShadow = false
+        group.addChildNode(hitNode)
     }
 
     private static func closestPoint(_ p: SIMD3<Float>, _ a: SIMD3<Float>, _ b: SIMD3<Float>, _ c: SIMD3<Float>) -> SIMD3<Float> {

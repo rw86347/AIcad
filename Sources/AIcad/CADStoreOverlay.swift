@@ -8,14 +8,28 @@ extension CADStore {
     var isPinModeActive: Bool { pinPlacementMode || awaitingPin }
 
     /// Places or moves the live pending laser dot. Nothing is committed or sent until Done.
-    func setPendingPin(openSCAD point: SIMD3<Double>, normal: SIMD3<Double>, label: String? = nil, color: String? = nil) {
+    func setPendingPin(
+        openSCAD point: SIMD3<Double>,
+        normal: SIMD3<Double>,
+        label: String? = nil,
+        color: String? = nil,
+        partID: String? = nil,
+        partName: String? = nil,
+        floating: Bool? = nil
+    ) {
         var flow = PendingPinFlow(pending: pendingPin)
         let chosen = LaserColor.normalize(color ?? pendingPin?.color ?? laserColor)
         let name = pendingPin?.label
             ?? (label?.isEmpty == false ? label : nil)
             ?? pendingPinLabel
             ?? "\(LaserColor.title(chosen)) \(pins.count + 1)"
-        flow.placeOrMove(label: name, color: chosen, x: point.x, y: point.y, z: point.z, normalX: normal.x, normalY: normal.y, normalZ: normal.z)
+        flow.placeOrMove(
+            label: name, color: chosen,
+            x: point.x, y: point.y, z: point.z,
+            normalX: normal.x, normalY: normal.y, normalZ: normal.z,
+            partID: partID, partName: partName
+        )
+        if let floating { flow.pending?.floating = floating }
         pendingPin = flow.pending
         pendingPinRevision += 1
         if let p = pendingPin {
@@ -23,12 +37,20 @@ extension CADStore {
         }
     }
 
-    /// Commits the pending laser dot and sends it to Grok when Grok asked for it (or when forced).
+    /// Commits the pending laser dot and sends it to AI when AI asked for it (or when forced).
     func confirmPendingPin(sendToGrok forceSend: Bool? = nil) async {
         var flow = PendingPinFlow(pending: pendingPin)
-        guard let pin = flow.confirm() else { return }
+        guard var pin = flow.confirm() else { return }
+        let trimmed = pin.normalizedLabel
+        if trimmed.isEmpty {
+            pin.label = "\(LaserColor.title(pin.color)) \(pins.count + 1)"
+        } else {
+            pin.label = trimmed
+        }
         pendingPin = nil
         pendingPinRevision += 1
+        editingPinID = nil
+        showPinFineTuneModal = false
         let wasAwaiting = awaitingPin
         let send = forceSend ?? wasAwaiting
         pins.append(pin)
@@ -40,7 +62,8 @@ extension CADStore {
         pinAxisLock = .free
         laserColor = manualLaserChoice ?? LaserColor.nextAutomatic(for: pins)
         pushHistory("Placed \(pin.displayName)")
-        let text = "\(LaserColor.title(pin.color)) laser dot (\(pin.label)) placed at OpenSCAD coordinates x = \(String(format: "%.2f", pin.x)) mm, y = \(String(format: "%.2f", pin.y)) mm, z = \(String(format: "%.2f", pin.z)) mm, surface normal \(pin.normalText)."
+        let partSuffix = pin.partBadgeText.map { " on \($0)" } ?? ""
+        let text = "\(LaserColor.title(pin.color)) laser dot (\(pin.label))\(partSuffix) placed at OpenSCAD coordinates x = \(String(format: "%.2f", pin.x)) mm, y = \(String(format: "%.2f", pin.y)) mm, z = \(String(format: "%.2f", pin.z)) mm, surface normal \(pin.normalText)."
         if send {
             messages.append(ChatMessage(role: .user, text: text + " Continue with the requested edit using this laser dot."))
             await askGrok()
@@ -54,7 +77,228 @@ extension CADStore {
     func discardPendingPin() {
         pendingPin = nil
         pendingPinRevision += 1
+        showPinFineTuneModal = false
+        editingPinID = nil
         statusText = "Pending laser dot removed. Click on the model to place it again."
+    }
+
+    // MARK: - Right-click Fine-Tune & Naming Modal + Label Picker + Dragging Placed Dots
+
+    /// All laser-dot labels across ALL tabs in the project (other tabs first, then active tab).
+    var allTabPinLabels: [PairedDotAlignment.TabPinLabel] {
+        PairedDotAlignment.allTabLabels(
+            activePins: pins,
+            pending: pendingPin,
+            activeTabID: activeTabID,
+            activeTabName: activeTabName,
+            tabs: tabs
+        )
+    }
+
+    /// Combined pins across other tabs + active tab, used for cross-tab label suggestions and color matching.
+    var allProjectPins: [PinPoint] {
+        let otherPins = tabs.filter { $0.id != activeTabID }.flatMap(\.pins)
+        return otherPins + pins
+    }
+
+    /// All unique labels currently in use across all tabs in the project, plus quick A/B/C suggestions.
+    var suggestedPinLabels: [String] {
+        PairedDotAlignment.suggestedLabels(in: allProjectPins, pending: pendingPin)
+    }
+
+    var existingPinLabels: [String] {
+        PairedDotAlignment.existingLabels(in: allProjectPins, pending: pendingPin)
+    }
+
+    /// Detected part-to-part alignment candidates from shared dot labels.
+    var pairedAlignmentCandidates: [PairedPartAlignmentCandidate] {
+        PairedDotAlignment.detectCandidates(
+            pins: pins,
+            parts: viewportParts,
+            preferredMovingPartID: selectedPartID
+        )
+    }
+
+    /// The pin currently being edited in the Fine-Tune & Name modal (either an existing placed pin or pendingPin).
+    var activeModalPin: PinPoint? {
+        if let id = editingPinID, let existing = pins.first(where: { $0.id == id }) {
+            return existing
+        }
+        return pendingPin
+    }
+
+    /// Right-click on a 3D surface: stage a pending dot at that exact point and open the Fine-Tune & Name modal.
+    func beginRightClickPin(openSCAD point: SIMD3<Double>, normal: SIMD3<Double>, partID: String?, partName: String?) {
+        editingPinID = nil
+        pendingPin = nil
+        pinPlacementMode = true
+        if !awaitingPin {
+            laserColor = manualLaserChoice ?? LaserColor.nextAutomatic(for: pins)
+            pinPrompt = "Name and fine-tune your laser dot, then click Place Dot ✓."
+        }
+        // Smart default label: if another part already has a label that this part doesn't have yet, suggest it!
+        let defaultLabel: String = {
+            if let pid = partID {
+                let usedOnThisPart = Set(pins.filter { $0.partID == pid }.map { $0.normalizedLabel.lowercased() })
+                if let unmatched = existingPinLabels.first(where: { !usedOnThisPart.contains($0.lowercased()) }) {
+                    return unmatched
+                }
+            }
+            let usedAll = Set(existingPinLabels.map { $0.lowercased() })
+            for quick in ["A", "B", "C", "D"] where !usedAll.contains(quick.lowercased()) {
+                return quick
+            }
+            return "\(LaserColor.title(laserColor)) \(pins.count + 1)"
+        }()
+        // Match color of an existing dot with the same label so paired dots share a color visually.
+        let matchedColor = allProjectPins.first(where: { $0.normalizedLabel.lowercased() == defaultLabel.lowercased() })?.color ?? laserColor
+        laserColor = matchedColor
+        pendingPinLabel = defaultLabel
+        setPendingPin(
+            openSCAD: point, normal: normal,
+            label: defaultLabel, color: matchedColor,
+            partID: partID, partName: partName,
+            floating: false
+        )
+        showPinFineTuneModal = true
+    }
+
+    /// Right-click on an already-placed laser dot: open the Fine-Tune & Name modal for that dot.
+    func beginEditingExistingPin(id: UUID) {
+        guard pins.contains(where: { $0.id == id }) else { return }
+        editingPinID = id
+        showPinFineTuneModal = true
+    }
+
+    /// Closes the Fine-Tune & Name modal; if staging a new right-click dot, cancels the unstaged dot cleanly.
+    func closePinFineTuneModal(discardPending: Bool = true) {
+        let wasEditing = editingPinID != nil
+        showPinFineTuneModal = false
+        editingPinID = nil
+        if !wasEditing && discardPending {
+            cancelPinMode()
+        }
+    }
+
+    /// Updates the label of the active modal/pending pin. When choosing an existing label from another part,
+    /// optionally adopts that label's color so pairs visually match.
+    func updateActivePinLabel(_ rawLabel: String, adoptExistingColor: Bool = false) {
+        let label = rawLabel
+        let trimmed = rawLabel.trimmingCharacters(in: .whitespacesAndNewlines)
+        let adoptedColor = (adoptExistingColor && !trimmed.isEmpty)
+            ? allProjectPins.first(where: { $0.normalizedLabel.lowercased() == trimmed.lowercased() })?.color
+            : nil
+        if let id = editingPinID, let idx = pins.firstIndex(where: { $0.id == id }) {
+            pins[idx].label = label
+            if let adoptedColor { pins[idx].color = adoptedColor }
+            pinRevision += 1
+        } else if var p = pendingPin {
+            p.label = label
+            if let adoptedColor {
+                p.color = adoptedColor
+                laserColor = adoptedColor
+            }
+            pendingPin = p
+            pendingPinLabel = trimmed.isEmpty ? nil : trimmed
+            pendingPinRevision += 1
+        } else {
+            pendingPinLabel = trimmed.isEmpty ? nil : trimmed
+            if let adoptedColor { laserColor = adoptedColor }
+        }
+    }
+
+    func updateActivePinColor(_ color: String) {
+        let c = LaserColor.normalize(color)
+        if let id = editingPinID, let idx = pins.firstIndex(where: { $0.id == id }) {
+            pins[idx].color = c
+            pinRevision += 1
+        } else if var p = pendingPin {
+            p.color = c
+            laserColor = c
+            pendingPin = p
+            pendingPinRevision += 1
+        } else {
+            laserColor = c
+        }
+    }
+
+    func updateActivePinCoordinates(x: Double, y: Double, z: Double, markFloating: Bool = true) {
+        guard x.isFinite, y.isFinite, z.isFinite else { return }
+        if let id = editingPinID, let idx = pins.firstIndex(where: { $0.id == id }) {
+            pins[idx].x = x
+            pins[idx].y = y
+            pins[idx].z = z
+            if markFloating { pins[idx].floating = true }
+            pinRevision += 1
+        } else if var p = pendingPin {
+            p.x = x
+            p.y = y
+            p.z = z
+            if markFloating { p.floating = true }
+            pendingPin = p
+            pendingPinRevision += 1
+        }
+    }
+
+    func nudgeActiveModalPin(dx: Double = 0, dy: Double = 0, dz: Double = 0) {
+        guard let p = activeModalPin else { return }
+        updateActivePinCoordinates(x: p.x + dx, y: p.y + dy, z: p.z + dz, markFloating: true)
+    }
+
+    func savePinModal() async {
+        if let id = editingPinID, let idx = pins.firstIndex(where: { $0.id == id }) {
+            let trimmed = pins[idx].normalizedLabel
+            if !trimmed.isEmpty { pins[idx].label = trimmed }
+            pinRevision += 1
+            let saved = pins[idx]
+            pushHistory("Updated \(saved.displayName)")
+            statusText = "Updated \(saved.displayName) at \(saved.coordinateText)"
+            editingPinID = nil
+            showPinFineTuneModal = false
+        } else {
+            await confirmPendingPin()
+        }
+    }
+
+    func deleteEditingPin() {
+        guard let id = editingPinID, let idx = pins.firstIndex(where: { $0.id == id }) else { return }
+        let removed = pins.remove(at: idx)
+        pinRevision += 1
+        editingPinID = nil
+        showPinFineTuneModal = false
+        pushHistory("Deleted \(removed.displayName)")
+        statusText = "Deleted \(removed.displayName)"
+    }
+
+    /// Live-moves an already-placed laser dot when grabbed with the mouse in the 3D viewport.
+    func movePlacedPin(
+        id: UUID,
+        openSCAD point: SIMD3<Double>,
+        normal: SIMD3<Double>? = nil,
+        partID: String? = nil,
+        partName: String? = nil,
+        floating: Bool? = nil
+    ) {
+        guard let idx = pins.firstIndex(where: { $0.id == id }) else { return }
+        pins[idx].x = point.x
+        pins[idx].y = point.y
+        pins[idx].z = point.z
+        if let normal {
+            pins[idx].normalX = normal.x
+            pins[idx].normalY = normal.y
+            pins[idx].normalZ = normal.z
+        }
+        if let partID { pins[idx].partID = partID }
+        if let partName { pins[idx].partName = partName }
+        if let floating { pins[idx].floating = floating }
+        pinRevision += 1
+        statusText = "Moved \(pins[idx].displayName) to \(pins[idx].coordinateTextOneDecimal)"
+    }
+
+    func commitPlacedPinMove(id: UUID) {
+        guard let pin = pins.first(where: { $0.id == id }) else { return }
+        pushHistory("Moved \(pin.displayName)")
+        statusText = "Moved \(pin.displayName) to \(pin.coordinateText)"
     }
 
     // MARK: - Overlay

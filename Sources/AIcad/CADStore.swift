@@ -67,6 +67,14 @@ final class CADStore: ObservableObject {
     @Published var pendingPin: PinPoint?
     @Published var pendingPinRevision = 0
     @Published var pinAxisLock: PinAxisLock = .free
+    /// Non-nil when editing an already-placed laser dot in the Fine-Tune & Name modal.
+    @Published var editingPinID: UUID?
+    /// Floating translucent modal for naming, coloring, and fine-tuning a laser dot.
+    @Published var showPinFineTuneModal = false
+    /// Step size (mm) for the fine-tune modal +/- buttons.
+    @Published var pinFineTuneStep: Double = 0.5
+    /// Whether 1-click paired-dot alignment also scales the moving part (when >= 2 pairs).
+    @Published var alignMatchScale: Bool = true
     var grokReviewPinID: UUID?
     /// Overlay of another tab shown translucently in the active viewport.
     @Published var overlay: OverlayState?

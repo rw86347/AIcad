@@ -53,7 +53,7 @@ struct PartTransformControls: View {
                         }
                     }
                 } else if mode == .rotate {
-                    ForEach([PartAxis.x, .y, .z], id: \.self) { axis in
+                    ForEach(PartAxis.allCases, id: \.self) { axis in
                         PillButton(title: axis.title, active: store.partTransformAxis == axis) {
                             store.setPartTransformAxis(axis)
                             AIcadSCNView.focusOverlayViewport()
@@ -114,9 +114,9 @@ struct PartTransformControls: View {
 
     private func hint(_ mode: PartTransformMode) -> String {
         switch mode {
-        case .slide: return "Arrows slide · PgUp/PgDn = Z · 1 mm (⇧ 5, ⌥ 0.2, ⌘ 0.1) · M/R/S mode · X/Y/Z/F axis"
-        case .rotate: return "←/→ or [ ] rotate · 5° (⇧ 15°, ⌥ 1°, ⌘ 90°) · [ ] = ∓90° · X/Y/Z axis"
-        case .resize: return "↑/→/+ grow · ↓/←/- shrink · 5% (⇧ 10%, ⌥ 1%, ⌘ 0.5%) around part center"
+        case .slide: return "Drag part or arrows · PgUp/PgDn = Z · 1 mm (⇧ 5, ⌥ 0.2, ⌘ 0.1) · M/R/S mode · X/Y/Z/F axis"
+        case .rotate: return "Drag part or ←/→ · 5° (⇧ 15°, ⌥ 1°, ⌘ 90°) · [ ] = ∓90° · X/Y/Z/Free axis"
+        case .resize: return "Drag part or ↑/→/+ grow · ↓/←/- shrink · 5% (⇧ 10%, ⌥ 1%, ⌘ 0.5%) around part center"
         }
     }
 }

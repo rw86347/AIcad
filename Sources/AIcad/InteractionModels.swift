@@ -17,6 +17,10 @@ struct PinPoint: Codable, Equatable, Identifiable {
     var color: String
     /// True for a laser dot in open space, such as the center of a bore.
     var floating: Bool
+    /// ViewportPart.id of the part this dot sits on (e.g. "part:0", "part:1", "model").
+    var partID: String?
+    /// Human-readable part name (e.g. "Transmission", "Bellhousing").
+    var partName: String?
 
     init(
         id: UUID = UUID(),
@@ -29,10 +33,12 @@ struct PinPoint: Codable, Equatable, Identifiable {
         normalZ: Double = 1,
         createdAt: Date = Date(),
         color: String = "red",
-        floating: Bool = false
+        floating: Bool = false,
+        partID: String? = nil,
+        partName: String? = nil
     ) {
         self.id = id
-        self.label = label
+        self.label = label.trimmingCharacters(in: .whitespacesAndNewlines)
         self.x = x
         self.y = y
         self.z = z
@@ -42,10 +48,12 @@ struct PinPoint: Codable, Equatable, Identifiable {
         self.createdAt = createdAt
         self.color = LaserColor.normalize(color)
         self.floating = floating
+        self.partID = partID
+        self.partName = partName
     }
 
     private enum CodingKeys: String, CodingKey {
-        case id, label, x, y, z, normalX, normalY, normalZ, createdAt, color, floating
+        case id, label, x, y, z, normalX, normalY, normalZ, createdAt, color, floating, partID, partName
     }
 
     init(from decoder: Decoder) throws {
@@ -61,9 +69,26 @@ struct PinPoint: Codable, Equatable, Identifiable {
         createdAt = try c.decode(Date.self, forKey: .createdAt)
         color = LaserColor.normalize(try c.decodeIfPresent(String.self, forKey: .color))
         floating = try c.decodeIfPresent(Bool.self, forKey: .floating) ?? false
+        partID = try c.decodeIfPresent(String.self, forKey: .partID)
+        partName = try c.decodeIfPresent(String.self, forKey: .partName)
     }
 
-    var displayName: String { "\(color) laser dot (\(label))" }
+    var normalizedLabel: String {
+        label.trimmingCharacters(in: .whitespacesAndNewlines)
+    }
+
+    var partBadgeText: String? {
+        guard let partName else { return nil }
+        let t = partName.trimmingCharacters(in: .whitespacesAndNewlines)
+        return t.isEmpty ? nil : t
+    }
+
+    var displayName: String {
+        if let part = partBadgeText {
+            return "\(color) laser dot (\(label) · \(part))"
+        }
+        return "\(color) laser dot (\(label))"
+    }
 
     var coordinateText: String {
         String(format: "(%.2f, %.2f, %.2f) mm", x, y, z)

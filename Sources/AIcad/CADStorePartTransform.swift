@@ -57,7 +57,7 @@ extension CADStore {
     }
 
     func setPartTransformAxis(_ axis: PartAxis) {
-        if partTransformMode != .slide && axis == .free { return }
+        if partTransformMode == .resize && axis == .free { return }
         partTransformAxis = axis
         partTransformRevision += 1
     }
@@ -119,8 +119,14 @@ extension CADStore {
         let t = partTransform(for: id)
         guard !t.isIdentity else { return false }
         let delta = PartTransformMath.delta(t, center: partCenter(for: id))
-        let partsDir = projectDirectory.appendingPathComponent("parts", isDirectory: true)
+        let name = selectedViewportPart?.name ?? "part"
+        return await applyAffineTransform(delta, toPartID: id, actionName: "Before moving \(name)", partDisplayName: name)
+    }
 
+    /// Applies an arbitrary Affine4 delta to a viewport part in OpenSCAD code (undoable) and re-renders.
+    @discardableResult
+    func applyAffineTransform(_ delta: Affine4, toPartID id: String, actionName: String, partDisplayName: String) async -> Bool {
+        let partsDir = projectDirectory.appendingPathComponent("parts", isDirectory: true)
         if id == "overlay" {
             statusText = "Overlay placement is adjusted with the overlay controls; select an assembly part to write a transform into the code."
             return false
@@ -132,6 +138,19 @@ extension CADStore {
             return activeTab?.slug ?? "model"
         }()
 
+        // Transform any placed pins belonging to this part so they stay glued to the moved geometry.
+        func transformPartPins() {
+            var changed = false
+            for i in pins.indices where pins[i].partID == id {
+                let p = delta.apply(SIMD3(pins[i].x, pins[i].y, pins[i].z))
+                pins[i].x = p.x
+                pins[i].y = p.y
+                pins[i].z = p.z
+                changed = true
+            }
+            if changed { pinRevision += 1 }
+        }
+
         // Case 1: the parts live in the active tab's own source.
         let source = project.scadCode
         let local = PartTransformCode.partSpans(source: source).spans
@@ -140,14 +159,15 @@ extension CADStore {
                 statusText = "Could not find this part in the OpenSCAD code"
                 return false
             }
-            pushHistory("Before moving \(selectedViewportPart?.name ?? "part")")
+            pushHistory(actionName)
             project.scadCode = updated
             project.isDirty = true
+            transformPartPins()
             flushActiveTab()
             await renderCurrent()
             partTransforms.removeValue(forKey: id)
             partTransformRevision += 1
-            statusText = "Applied transform to \(selectedViewportPart?.name ?? "part") in the OpenSCAD code (⌘Z to undo)"
+            statusText = "Applied transform to \(partDisplayName) in the OpenSCAD code (⌘Z to undo)"
             return true
         }
 
@@ -156,23 +176,53 @@ extension CADStore {
             let slug = (ext.url.lastPathComponent as NSString).deletingPathExtension
             if let tabIndex = tabs.firstIndex(where: { $0.slug == slug }), let index {
                 let tabSource = tabs[tabIndex].scadCode
-                // The module body in parts file mirrors the tab code; wrap the matching statement in the tab code.
                 guard let updatedTab = PartTransformCode.applying(delta: delta, toPartAt: index, key: key, source: tabSource) else {
                     statusText = "Could not find this part in tab \"\(tabs[tabIndex].name)\""
                     return false
                 }
+                pushHistory(actionName)
                 tabs[tabIndex].scadCode = updatedTab
+                transformPartPins()
                 partsRevision += 1
                 writePartModules()
                 await renderCurrent()
                 partTransforms.removeValue(forKey: id)
                 partTransformRevision += 1
-                statusText = "Applied transform to \(selectedViewportPart?.name ?? "part") in tab \"\(tabs[tabIndex].name)\""
+                statusText = "Applied transform to \(partDisplayName) in tab \"\(tabs[tabIndex].name)\""
                 return true
             }
         }
         statusText = "Could not find this part in the OpenSCAD code"
         return false
+    }
+
+    /// Solves and applies 1-click paired laser-dot alignment, moving movingPartID onto fixedPartID.
+    @discardableResult
+    func applyPairedDotAlignment(movingPartID: String, fixedPartID: String, matchScale: Bool) async -> PairedAlignmentResult? {
+        let pairs = PairedDotAlignment.findPairs(pins: pins, movingPartID: movingPartID, fixedPartID: fixedPartID)
+        guard !pairs.isEmpty else {
+            statusText = "No matching laser-dot labels found between those two parts."
+            return nil
+        }
+        let src = pairs.map { SIMD3($0.sourcePin.x, $0.sourcePin.y, $0.sourcePin.z) }
+        let dst = pairs.map { SIMD3($0.targetPin.x, $0.targetPin.y, $0.targetPin.z) }
+        guard let result = PairedDotAlignment.solve(source: src, target: dst, matchScale: matchScale) else {
+            statusText = "Could not solve alignment from paired dots."
+            return nil
+        }
+        let movingName = viewportParts.first(where: { $0.id == movingPartID })?.name ?? pairs.first?.sourcePin.partName ?? movingPartID
+        let fixedName = viewportParts.first(where: { $0.id == fixedPartID })?.name ?? pairs.first?.targetPin.partName ?? fixedPartID
+        let ok = await applyAffineTransform(
+            result.matrix,
+            toPartID: movingPartID,
+            actionName: "Before aligning \(movingName) to \(fixedName) (\(pairs.count) pairs)",
+            partDisplayName: movingName
+        )
+        if ok {
+            let scaleNote = matchScale && pairs.count >= 2 ? String(format: ", scale %.3f×", result.scale) : ""
+            statusText = String(format: "Aligned %@ → %@ (%d pair%@, RMS %.2f mm%@) — ⌘Z to undo", movingName, fixedName, pairs.count, pairs.count == 1 ? "" : "s", result.rmsErrorMm, scaleNote)
+        }
+        return ok ? result : nil
     }
 
     // MARK: - Visibility

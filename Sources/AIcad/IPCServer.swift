@@ -265,6 +265,8 @@ enum IPCRouter {
             return await pinCancelPending(request)
         case ("POST", "/pin/nudge"):
             return await pinNudge(request)
+        case ("POST", "/pin/align"):
+            return await pinAlign(request)
         case ("POST", "/overlay"):
             return await overlaySet(request)
         case ("POST", "/overlay/nudge"):
@@ -434,7 +436,9 @@ enum IPCRouter {
             "x": pin.x, "y": pin.y, "z": pin.z,
             "normalX": pin.normalX, "normalY": pin.normalY, "normalZ": pin.normalZ,
             "color": pin.color,
-            "floating": pin.floating
+            "floating": pin.floating,
+            "partID": pin.partID ?? NSNull(),
+            "partName": pin.partName ?? NSNull()
         ]
     }
 
@@ -495,6 +499,8 @@ enum IPCRouter {
             return .error("Body must be JSON with numeric x, y, z", status: 400)
         }
         let label = body["label"] as? String
+        let rawPartID = body["partID"] as? String
+        let rawPartName = body["partName"] as? String
         let nx = number(body["normalX"]) ?? 0
         let ny = number(body["normalY"]) ?? 0
         let nz = number(body["normalZ"]) ?? 1
@@ -559,7 +565,8 @@ enum IPCRouter {
                 if let pinColor { store.laserColor = pinColor }
                 if store.pendingPin == nil, let label, !label.isEmpty { store.pendingPinLabel = label }
                 if !store.isPinModeActive { store.pinPlacementMode = true }
-                store.setPendingPin(openSCAD: SIMD3(finalX, finalY, finalZ), normal: SIMD3(finalNX, finalNY, finalNZ), label: label, color: pinColor)
+                let resolvedPart = store.viewportParts.first(where: { $0.id == rawPartID || (rawPartName != nil && $0.name.lowercased() == rawPartName!.lowercased()) })
+                store.setPendingPin(openSCAD: SIMD3(finalX, finalY, finalZ), normal: SIMD3(finalNX, finalNY, finalNZ), label: label, color: pinColor, partID: rawPartID ?? resolvedPart?.id, partName: rawPartName ?? resolvedPart?.name)
                 store.pendingPin?.floating = floating
                 if floating { store.moveOverlayMode = false }
                 var obj = statusObject(store)
@@ -568,7 +575,10 @@ enum IPCRouter {
                 return .json(obj)
             }
         }
-        let placed = await store.placePin(label: label, x: finalX, y: finalY, z: finalZ, normalX: finalNX, normalY: finalNY, normalZ: finalNZ, sendToGrok: send, color: color, floating: floating)
+        let resolvedPart = await MainActor.run {
+            store.viewportParts.first(where: { $0.id == rawPartID || (rawPartName != nil && $0.name.lowercased() == rawPartName!.lowercased()) })
+        }
+        let placed = await store.placePin(label: label, x: finalX, y: finalY, z: finalZ, normalX: finalNX, normalY: finalNY, normalZ: finalNZ, sendToGrok: send, color: color, floating: floating, partID: rawPartID ?? resolvedPart?.id, partName: rawPartName ?? resolvedPart?.name)
         return await MainActor.run {
             var obj = statusObject(store)
             obj["pin"] = pinObject(placed)
@@ -661,6 +671,58 @@ enum IPCRouter {
             if !ok { obj["error"] = store.chatError ?? "Could not activate overlay" }
             return .json(obj, status: ok ? 200 : 422)
         }
+    }
+
+    private static func pinAlign(_ request: IPCRequest) async -> IPCResponse {
+        let body = jsonBody(request) ?? [:]
+        guard let store = await MainActor.run(body: { store() }) else {
+            return .error("AIcad store is not ready", status: 500)
+        }
+        let movingArg = (body["movingPart"] as? String) ?? (body["movingPartID"] as? String)
+        let fixedArg = (body["fixedPart"] as? String) ?? (body["fixedPartID"] as? String)
+        let matchScale = (body["matchScale"] as? Bool) ?? true
+
+        let resolved: (movingID: String, fixedID: String)? = await MainActor.run {
+            let parts = store.viewportParts
+            func resolve(_ arg: String?) -> String? {
+                guard let arg, !arg.isEmpty else { return nil }
+                if let p = parts.first(where: { $0.id == arg || $0.name.lowercased() == arg.lowercased() }) {
+                    return p.id
+                }
+                return arg
+            }
+            if let m = resolve(movingArg), let f = resolve(fixedArg) {
+                return (m, f)
+            }
+            if let first = store.pairedAlignmentCandidates.first {
+                return (first.movingPartID, first.fixedPartID)
+            }
+            return nil
+        }
+
+        guard let resolved else {
+            return .error("No matching paired laser dots found to align", status: 400)
+        }
+
+        guard let result = await store.applyPairedDotAlignment(
+            movingPartID: resolved.movingID,
+            fixedPartID: resolved.fixedID,
+            matchScale: matchScale
+        ) else {
+            return .error("Alignment could not be applied", status: 409)
+        }
+
+        return .json([
+            "ok": true,
+            "movingPartID": resolved.movingID,
+            "fixedPartID": resolved.fixedID,
+            "pairCount": result.pairCount,
+            "scale": result.scale,
+            "rmsErrorMm": result.rmsErrorMm,
+            "maxErrorMm": result.maxErrorMm,
+            "determinant": result.determinant,
+            "matrix": result.matrix.m
+        ])
     }
 
     private static func pinNudge(_ request: IPCRequest) async -> IPCResponse {

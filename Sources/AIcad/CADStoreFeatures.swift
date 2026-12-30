@@ -309,10 +309,20 @@ extension CADStore {
             """)
         }
         if !pins.isEmpty {
-            let lines = pins.enumerated().map { i, pin in
-                "\(pin.displayName): OpenSCAD position \(pin.coordinateText), " + (pin.floating ? "floating in open space (no surface normal)" : "surface normal \(pin.normalText)")
+            let lines = pins.enumerated().map { _, pin in
+                let partInfo = pin.partBadgeText.map { " on part \($0)" } ?? ""
+                return "\(pin.displayName)\(partInfo): OpenSCAD position \(pin.coordinateText), " + (pin.floating ? "floating in open space (no surface normal)" : "surface normal \(pin.normalText)")
             }
-            parts.append("Laser dots placed by the user on the 3D model (OpenSCAD millimeters):\n" + lines.joined(separator: "\n"))
+            var block = "Laser dots placed by the user on the 3D model (OpenSCAD millimeters):\n" + lines.joined(separator: "\n")
+            let candidates = pairedAlignmentCandidates
+            if !candidates.isEmpty {
+                let pairLines = candidates.map { c in
+                    let labels = c.pairs.map(\.label).joined(separator: ", ")
+                    return "  - \(c.movingPartName) <-> \(c.fixedPartName): \(c.pairs.count) matched pair(s) [\(labels)]"
+                }
+                block += "\nMatched laser-dot pairs across parts:\n" + pairLines.joined(separator: "\n")
+            }
+            parts.append(block)
         }
         if pendingPin != nil {
             parts.append("A laser dot is currently being positioned but has not been confirmed with Done yet; wait for the confirmed coordinates.")
@@ -364,6 +374,8 @@ extension CADStore {
         pinPrompt = nil
         pendingPinLabel = nil
         pinAxisLock = .free
+        showPinFineTuneModal = false
+        editingPinID = nil
         if wasAwaiting {
             messages.append(ChatMessage(role: .user, text: "Laser dot placement cancelled."))
             statusText = "Laser dot placement cancelled"
@@ -379,10 +391,10 @@ extension CADStore {
 
     /// Places a pin given in OpenSCAD millimeters.
     @discardableResult
-    func placePin(label: String?, x: Double, y: Double, z: Double, normalX: Double, normalY: Double, normalZ: Double, sendToGrok: Bool, color: String? = nil, floating: Bool = false) async -> PinPoint {
+    func placePin(label: String?, x: Double, y: Double, z: Double, normalX: Double, normalY: Double, normalZ: Double, sendToGrok: Bool, color: String? = nil, floating: Bool = false, partID: String? = nil, partName: String? = nil) async -> PinPoint {
         let chosen = LaserColor.normalize(color ?? ((awaitingPin || pinPlacementMode) ? laserColor : "red"))
         let name = (label?.isEmpty == false ? label! : pendingPinLabel) ?? "\(LaserColor.title(chosen)) \(pins.count + 1)"
-        let pin = PinPoint(label: name, x: x, y: y, z: z, normalX: normalX, normalY: normalY, normalZ: normalZ, color: chosen, floating: floating)
+        let pin = PinPoint(label: name, x: x, y: y, z: z, normalX: normalX, normalY: normalY, normalZ: normalZ, color: chosen, floating: floating, partID: partID, partName: partName)
         pins.append(pin)
         pinRevision += 1
         let shouldSend = sendToGrok || awaitingPin
