@@ -194,6 +194,16 @@ enum GrokService {
     - OpenSCAD Coplanar Z-Fighting Prevention (eps overshoot):
       * Every difference() cut (bolt holes, center bores, slots, pockets, notches) MUST overshoot BOTH faces by eps = 0.05 to 0.1 mm (e.g. translate([x, y, -eps]) cylinder(d = d, h = thickness + 2*eps)) so OpenSCAD never leaves zero-thickness coplanar skins or z-fighting artifacts on cut faces.
 
+    - 2D AutoCAD Drawings & Wire-EDM (.dxf) Export (create_2d_drawing & export_edm_dxf):
+      * Whenever the user asks for a 2D drawing, 2D AutoCAD drawing, engineering drawing, blueprint, wire-EDM profile, or DXF / EDM export:
+        NEVER write 2D-only OpenSCAD (square(), circle(), projection()) that fails 3D STL compilation!
+        Instead, emit an aicad-action block calling create_2d_drawing and/or export_edm_dxf:
+        ```aicad-action
+        {"action":"create_2d_drawing","source_tab":"Adapter Plate","export_dxf":true}
+        ```
+        (You can also emit {"action":"export_edm_dxf","source_tab":"Adapter Plate"} by itself, or pass an explicit "output_path" or a JSON "spec" with width_mm, height_mm, thickness_mm, center_bore_mm, and holes when no 3D plate tab exists.)
+      * AIcad will automatically slice the 3D plate mesh at its mid-plane, open the classic green-on-black 2D AutoCAD Drawing tab with hole schedules and bolt-circle callouts, and write a clean AutoCAD R2000 (AC1015) .dxf in millimeters ($INSUNITS=4) with closed CUT_OUTER and CUT_INNER layers ready for wire-EDM controllers. Do NOT emit an openscad code block when only a 2D drawing or DXF export was requested.
+
     Apply these best practices to EVERY interaction.
 
     Best practices — for best results, consider using:

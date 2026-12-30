@@ -297,6 +297,10 @@ enum IPCRouter {
             return await holesVerifyEndpoint(request)
         case ("POST", "/proof/modal"), ("GET", "/proof/modal"):
             return await proofModalEndpoint(request)
+        case ("POST", "/drawing/2d"):
+            return await drawing2DEndpoint(request)
+        case ("POST", "/export/dxf"):
+            return await exportDXFEndpoint(request)
         case ("GET", "/tabs"):
             return await listTabs()
         case ("POST", "/tabs"):
@@ -903,6 +907,81 @@ enum IPCRouter {
 
     /// POST /proof/modal {"open": true|false, "page": 0..N, "hole": 1..N, "imagePath": "..."}
     /// GET /proof/modal reports whether the huge zoomable viewer is open and what it shows.
+    private static func drawing2DEndpoint(_ request: IPCRequest) async -> IPCResponse {
+        guard let store = await MainActor.run(body: { store() }) else {
+            return .error("AIcad store is not ready", status: 500)
+        }
+        let body = jsonBody(request) ?? [:]
+        let sourceTab = (body["source_tab"] as? String) ?? (body["sourceTab"] as? String) ?? (body["tab"] as? String)
+        let title = body["title"] as? String
+        let outputPath = (body["output_path"] as? String) ?? (body["outputPath"] as? String) ?? (body["path"] as? String)
+        let exportDXF = (body["export_dxf"] as? Bool) ?? (body["exportDXF"] as? Bool) ?? (outputPath != nil)
+        let select = (body["select"] as? Bool) ?? true
+        let spec = body["spec"] as? [String: Any]
+
+        guard let result = await store.create2DDrawing(
+            sourceTabKey: sourceTab,
+            title: title,
+            spec: spec,
+            select: select,
+            autoExportDXF: exportDXF,
+            dxfOutputPath: outputPath
+        ) else {
+            let err = await MainActor.run { store.chatError ?? "Failed to create 2D drawing" }
+            return .error(err, status: 422)
+        }
+        let pngPath = await MainActor.run { store.projectDirectory.appendingPathComponent("2d_drawing_latest.png").path }
+        var obj: [String: Any] = [
+            "ok": true,
+            "tab": result.tab.name,
+            "title": result.doc.title,
+            "sourceTab": result.doc.sourceTabName,
+            "widthMm": result.doc.bounds.width,
+            "heightMm": result.doc.bounds.height,
+            "thicknessMm": result.doc.thicknessMm,
+            "holeCount": result.doc.holes.count,
+            "boltCircleCount": result.doc.boltCircles.count,
+            "pngPath": pngPath,
+            "pngBytes": result.png?.count ?? 0
+        ]
+        if let p = result.dxfPath { obj["dxfPath"] = p }
+        if let s = result.dxfSummary {
+            obj["dxfValid"] = s.isValid
+            obj["dxfBytes"] = s.byteCount
+            obj["dxfLayers"] = s.layers
+            obj["dxfOuterEntities"] = s.outerEntityCount
+            obj["dxfInnerCircles"] = s.innerCircleCount
+            obj["dxfInnerPolylines"] = s.innerPolylineCount
+        }
+        return .json(obj)
+    }
+
+    private static func exportDXFEndpoint(_ request: IPCRequest) async -> IPCResponse {
+        guard let store = await MainActor.run(body: { store() }) else {
+            return .error("AIcad store is not ready", status: 500)
+        }
+        let body = jsonBody(request) ?? [:]
+        let sourceTab = (body["source_tab"] as? String) ?? (body["sourceTab"] as? String) ?? (body["tab"] as? String)
+        let outputPath = (body["output_path"] as? String) ?? (body["outputPath"] as? String) ?? (body["path"] as? String)
+        guard let result = await store.exportWireEDMDXF(sourceTabKey: sourceTab, to: outputPath, postToChat: true) else {
+            let err = await MainActor.run { store.chatError ?? "Failed to export Wire-EDM DXF" }
+            return .error(err, status: 422)
+        }
+        return .json([
+            "ok": true,
+            "path": result.path,
+            "valid": result.summary.isValid,
+            "acadVersion": result.summary.acadVersion,
+            "insUnits": result.summary.insUnits,
+            "byteCount": result.summary.byteCount,
+            "layers": result.summary.layers,
+            "outerEntityCount": result.summary.outerEntityCount,
+            "innerCircleCount": result.summary.innerCircleCount,
+            "innerPolylineCount": result.summary.innerPolylineCount,
+            "holeCount": result.doc.holes.count
+        ])
+    }
+
     private static func proofModalEndpoint(_ request: IPCRequest) async -> IPCResponse {
         let body = jsonBody(request) ?? [:]
         let wantsClose = (body["open"] as? Bool) == false || (body["close"] as? Bool) == true

@@ -74,6 +74,10 @@ final class CADStore: ObservableObject {
     /// Set while undo/redo/history jumps re-render, so those renders are not recorded again.
     var suppressHistory = false
 
+    @Published var sendingTabID: UUID?
+    @Published var activeDrawing2D: Drawing2DDocument?
+    @Published var activeDrawing2DPNG: Data?
+    @Published var showFitTestDetailSheet = false
     @Published var lastFitTestReport: FitTestReport?
     var lastInspectionPNG: Data?
     var lastInspectionPath: String?
@@ -395,15 +399,19 @@ final class CADStore: ObservableObject {
     var lastUserRequest: String = ""
 
     func askGrok() async {
+        let originTabID = activeTabID
+        let originTabName = activeTabName
         if let lastUser = messages.last(where: { $0.role == .user }) {
             lastUserRequest = lastUser.text
         }
         isSending = true
+        sendingTabID = originTabID
         cancelRequested = false
         chatError = nil
         beginStage("Asking AI (\(settings.model))…")
         defer {
             isSending = false
+            sendingTabID = nil
             grokTask = nil
             liveReasoning = ""
             liveReply = ""
@@ -415,6 +423,8 @@ final class CADStore: ObservableObject {
         let endpoint = settings.endpoint
         let history = messages
         let current = project.scadCode
+        let contextSnapshot = grokContextText()
+        let contactSheetSnapshot = contactSheetPNG
 
         do {
             liveReasoning = ""
@@ -436,17 +446,34 @@ final class CADStore: ObservableObject {
                             CADStore.shared?.appendReply(delta)
                         }
                     },
-                    contextText: CADStore.shared?.grokContextText(),
-                    contextImagePNG: CADStore.shared?.contactSheetPNG
+                    contextText: contextSnapshot,
+                    contextImagePNG: contactSheetSnapshot
                 )
             }
             grokTask = task
             let reply = try await task.value
+            let allActions = AIcadActionParser.parse(from: reply.text)
+            let has2DAction = allActions.contains { $0.action == "create_2d_drawing" || $0.action == "export_edm_dxf" }
+            if has2DAction && !allActions.contains(where: { $0.action == "create_tab" }) {
+                let text = assistantMessage(for: reply.text, appliedCode: false)
+                if !text.isEmpty {
+                    appendMessage(ChatMessage(role: .assistant, text: text), to: originTabID)
+                }
+                for act in allActions where !cancelRequested {
+                    if act.action == "create_2d_drawing" {
+                        await handleCreate2DDrawingAction(act, originTabID: originTabID)
+                    } else if act.action == "export_edm_dxf" {
+                        await handleExportEDMDXFAction(act, originTabID: originTabID)
+                    }
+                }
+                if !cancelRequested { SoundNotifier.ring() }
+                return
+            }
             if !cancelRequested, let code = reply.scadCode,
                wouldPolluteSourcePart(code),
                !lastUserRequestForCurrentTab.contains("Subtract the ") {
                 let redirected = redirectCombinedCode(code, replyText: reply.text)
-                await executeTabActions(in: redirected, isCancelled: { self.cancelRequested })
+                await executeTabActions(in: redirected, originTabID: originTabID, isCancelled: { self.cancelRequested })
                 if !cancelRequested { SoundNotifier.ring() }
                 return
             }
@@ -458,20 +485,22 @@ final class CADStore: ObservableObject {
                 }
                 var appliedCode = false
                 if let code = reply.scadCode {
-                    recordManualEditIfNeeded()
-                    project.scadCode = code.hasSuffix("\n") ? code : code + "\n"
-                    clearOverlay()
-                    project.isDirty = true
+                    await applyAICode(code, summary: "AI updated the model", to: originTabID)
                     appliedCode = true
-                    await renderCurrent()
-                    pushHistory("AI updated the model")
                 }
-                await executeTabActions(in: reply.text, appliedCode: appliedCode, isCancelled: { self.cancelRequested })
+                await executeTabActions(in: reply.text, appliedCode: appliedCode, originTabID: originTabID, isCancelled: { self.cancelRequested })
                 if !cancelRequested, let cam = AIcadActionParser.parse(from: reply.text).first(where: { $0.action == "camera_inspect" }) {
                     handleCameraInspect(cam)
                 }
                 if !cancelRequested, let vh = AIcadActionParser.parse(from: reply.text).first(where: { $0.action == "verify_holes" }) {
                     await handleVerifyHolesAction(vh)
+                }
+                for act in AIcadActionParser.parse(from: reply.text) where !cancelRequested {
+                    if act.action == "create_2d_drawing" {
+                        await handleCreate2DDrawingAction(act, originTabID: originTabID)
+                    } else if act.action == "export_edm_dxf" {
+                        await handleExportEDMDXFAction(act, originTabID: originTabID)
+                    }
                 }
                 if !cancelRequested {
                     await runAutoFitTestLoop(maxPasses: 2)
@@ -485,14 +514,10 @@ final class CADStore: ObservableObject {
             let wantsPin = actions.contains { $0.action == "request_pin" } && !wantsPlacedPin
             let wantsOverlay = actions.contains { $0.action == "overlay_tab" }
             if let code = reply.scadCode, !wantsPin {
-                project.scadCode = code.hasSuffix("\n") ? code : code + "\n"
-                clearOverlay()
-                project.isDirty = true
                 let message = ChatMessage(role: .assistant, text: assistantMessage(for: reply.text, appliedCode: true), appliedCode: true)
-                messages.append(message)
-                statusText = "AI updated the model"
-                await renderCurrent()
-                pushHistory("AI updated the model")
+                appendMessage(message, to: originTabID)
+                await applyAICode(code, summary: "AI updated the model", to: originTabID)
+                statusText = activeTabID == originTabID ? "AI updated the model" : "AI updated \(originTabName)"
                 if wantsPlacedPin {
                     if !cancelRequested {
                         if wantsOverlay { await handleOverlayActions(in: reply.text) }
@@ -514,8 +539,8 @@ final class CADStore: ObservableObject {
                     await handleOverlayActions(in: reply.text)
                 }
             } else {
-                messages.append(ChatMessage(role: .assistant, text: assistantMessage(for: reply.text)))
-                statusText = "AI replied"
+                appendMessage(ChatMessage(role: .assistant, text: assistantMessage(for: reply.text)), to: originTabID)
+                statusText = activeTabID == originTabID ? "AI replied" : "AI replied on \(originTabName)"
                 if wantsPlacedPin && wantsOverlay {
                     await handleOverlayActions(in: reply.text)
                 }
@@ -542,14 +567,14 @@ final class CADStore: ObservableObject {
             }
         } catch {
             if cancelRequested || error is CancellationError || (error as? URLError)?.code == .cancelled {
-                messages.append(ChatMessage(role: .assistant, text: "Cancelled."))
+                appendMessage(ChatMessage(role: .assistant, text: "Cancelled."), to: originTabID)
                 statusText = "Cancelled"
                 chatError = nil
                 return
             }
             let message = error.localizedDescription
-            chatError = message
-            messages.append(ChatMessage(role: .assistant, text: message, isError: true))
+            if activeTabID == originTabID { chatError = message }
+            appendMessage(ChatMessage(role: .assistant, text: message, isError: true), to: originTabID)
             statusText = "AI request failed"
         }
     }
@@ -798,5 +823,6 @@ extension Notification.Name {
     static let aicadSaveAs = Notification.Name("aicad.saveAs")
     static let aicadExportSTL = Notification.Name("aicad.exportSTL")
     static let aicadExport3MF = Notification.Name("aicad.export3MF")
+    static let aicadExportDXF = Notification.Name("aicad.exportDXF")
     static let aicadRerender = Notification.Name("aicad.rerender")
 }

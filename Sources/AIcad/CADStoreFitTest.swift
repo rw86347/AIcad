@@ -14,6 +14,20 @@ extension CADStore {
         }
     }
 
+    /// Sends the failing Fit-Test report directly to AI to fix.
+    func askAIToFixFitTest(_ report: FitTestReport) {
+        guard !isSending else { return }
+        let prompt = """
+        The CAD Fit-Test Suite found \(report.failCount) failure(s):
+
+        \(report.contextText())
+
+        Please fix every failing assertion on the Adapter Plate and/or Assembly tabs while keeping the source part tabs untouched.
+        """
+        messages.append(ChatMessage(role: .user, text: prompt))
+        Task { await askGrok() }
+    }
+
     /// Runs the GD&T Datum A -> B -> C Fit-Test Suite on the project's Assembly + Plate + 2 Parts.
     @discardableResult
     func runFitTest(
@@ -179,20 +193,21 @@ extension CADStore {
     // MARK: - Resolution Helpers
 
     private func findAssemblyTab(named name: String?) -> ProjectTab? {
+        let modelTabs = tabs.filter { $0.drawing2D == nil && !$0.name.lowercased().contains("2d drawing") }
         if let name, !name.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty {
             let trimmed = name.trimmingCharacters(in: .whitespacesAndNewlines)
-            if let t = tabs.first(where: { $0.name.caseInsensitiveCompare(trimmed) == .orderedSame || $0.slug.caseInsensitiveCompare(trimmed) == .orderedSame }) {
+            if let t = modelTabs.first(where: { $0.name.caseInsensitiveCompare(trimmed) == .orderedSame || $0.slug.caseInsensitiveCompare(trimmed) == .orderedSame }) {
                 return t
             }
         }
-        if let active = tabs.first(where: { $0.id == activeTabID }),
-           AssemblySCADParser.extractUseSlugs(active.scadCode).count >= 3 {
+        if let active = modelTabs.first(where: { $0.id == activeTabID }),
+           AssemblySCADParser.extractUseSlugs(active.scadCode).count >= 2 {
             return active
         }
-        if let asm = tabs.first(where: { $0.name.lowercased().contains("assembly") && AssemblySCADParser.extractUseSlugs($0.scadCode).count >= 3 }) {
+        if let asm = modelTabs.first(where: { $0.name.lowercased().contains("assembly") && AssemblySCADParser.extractUseSlugs($0.scadCode).count >= 2 }) {
             return asm
         }
-        return tabs.first(where: { AssemblySCADParser.extractUseSlugs($0.scadCode).count >= 3 })
+        return modelTabs.first(where: { AssemblySCADParser.extractUseSlugs($0.scadCode).count >= 2 })
     }
 
     private func ensureMesh(for tab: ProjectTab) async -> STLMesh? {
@@ -238,12 +253,13 @@ extension CADStore {
         }
         guard orderedSlugs.count >= 3 else { return nil }
 
+        let partTabs = tabs.filter { $0.drawing2D == nil && !$0.name.lowercased().contains("2d drawing") }
         func tabForSlug(_ slug: String) -> ProjectTab? {
-            tabs.first(where: { $0.slug.caseInsensitiveCompare(slug) == .orderedSame })
+            partTabs.first(where: { $0.slug.caseInsensitiveCompare(slug) == .orderedSame })
         }
         func tabForName(_ name: String?) -> ProjectTab? {
             guard let name = name?.trimmingCharacters(in: .whitespacesAndNewlines), !name.isEmpty else { return nil }
-            return tabs.first(where: { $0.name.caseInsensitiveCompare(name) == .orderedSame || $0.slug.caseInsensitiveCompare(name) == .orderedSame })
+            return partTabs.first(where: { $0.name.caseInsensitiveCompare(name) == .orderedSame || $0.slug.caseInsensitiveCompare(name) == .orderedSame })
         }
 
         let resolvedTabs = orderedSlugs.compactMap { slug -> (tab: ProjectTab, transform: simd_double4x4)? in

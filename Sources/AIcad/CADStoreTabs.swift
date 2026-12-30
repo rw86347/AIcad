@@ -17,6 +17,7 @@ struct TabRuntimeState {
     /// partsRevision at the time this tab's mesh was rendered.
     var renderedPartsRevision = -1
     var compileError: String?
+    var drawing2DPNG: Data?
 }
 
 extension CADStore {
@@ -46,6 +47,7 @@ extension CADStore {
         tabs[i].pins = pins
         tabs[i].importedAsset = importedAsset
         tabs[i].history = history
+        tabs[i].drawing2D = activeDrawing2D
         if let stats, compileError == nil {
             tabs[i].lastStats = RenderStatsSnapshot(stats)
         }
@@ -62,6 +64,7 @@ extension CADStore {
         runtime.pendingPinLabel = pendingPinLabel
         runtime.laserColor = laserColor
         runtime.compileError = compileError
+        runtime.drawing2DPNG = activeDrawing2DPNG
         tabRuntime[activeTabID] = runtime
     }
 
@@ -74,6 +77,20 @@ extension CADStore {
         pins = tab.pins
         importedAsset = tab.importedAsset
         history = tab.history
+        activeDrawing2D = tab.drawing2D
+        if let doc = tab.drawing2D {
+            if let cached = runtime.drawing2DPNG {
+                activeDrawing2DPNG = cached
+            } else {
+                let rendered = Drawing2DRenderer.renderPNG(doc)
+                activeDrawing2DPNG = rendered
+                var updated = runtime
+                updated.drawing2DPNG = rendered
+                tabRuntime[tab.id] = updated
+            }
+        } else {
+            activeDrawing2DPNG = nil
+        }
         mesh = runtime.mesh
         stats = runtime.stats
         contactSheetPNG = runtime.contactSheetPNG
@@ -90,6 +107,45 @@ extension CADStore {
         pinRevision += 1
         geometryRevision += 1
         cameraResetToken += 1
+    }
+
+    /// Appends a chat message to the specified tab without disturbing whichever tab the user is currently viewing.
+    func appendMessage(_ message: ChatMessage, to tabID: UUID) {
+        if activeTabID == tabID {
+            messages.append(message)
+            if let i = activeTabIndex { tabs[i].messages = messages }
+        } else if let i = tabs.firstIndex(where: { $0.id == tabID }) {
+            tabs[i].messages.append(message)
+        }
+    }
+
+    /// Applies updated OpenSCAD code to the specified tab safely even if the user switched tabs while AI was thinking.
+    func applyAICode(_ code: String, summary: String, to tabID: UUID) async {
+        let normalized = code.hasSuffix("\n") ? code : code + "\n"
+        if activeTabID == tabID {
+            recordManualEditIfNeeded()
+            project.scadCode = normalized
+            clearOverlay()
+            project.isDirty = true
+            await renderCurrent()
+            pushHistory(summary)
+        } else if let i = tabs.firstIndex(where: { $0.id == tabID }) {
+            tabs[i].scadCode = normalized
+            tabs[i].history.push(HistoryEntry(
+                summary: summary,
+                scadCode: normalized,
+                pins: tabs[i].pins,
+                importedAsset: tabs[i].importedAsset,
+                messageCount: tabs[i].messages.count
+            ))
+            var rt = tabRuntime[tabID] ?? TabRuntimeState()
+            rt.renderedPartsRevision = -1
+            rt.mesh = nil
+            tabRuntime[tabID] = rt
+            partsRevision += 1
+            project.isDirty = true
+            writePartModules()
+        }
     }
 
     /// Starts a fresh project with a single "Main" tab.
@@ -170,7 +226,7 @@ extension CADStore {
         }
         loadActiveTab()
         statusText = "Switched to tab \(activeTabName)"
-        if !activeTabCacheIsFresh() {
+        if activeDrawing2D == nil && !activeTabCacheIsFresh() {
             await renderCurrent()
             if importedAsset != nil, contactSheetPNG == nil { await makeContactSheet() }
         }

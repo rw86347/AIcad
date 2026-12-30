@@ -62,6 +62,7 @@ struct ProjectTab: Codable, Equatable, Identifiable {
     var importedAsset: ImportedAssetInfo?
     var history: HistoryStack
     var lastStats: RenderStatsSnapshot?
+    var drawing2D: Drawing2DDocument?
 
     init(
         id: UUID = UUID(),
@@ -72,7 +73,8 @@ struct ProjectTab: Codable, Equatable, Identifiable {
         pins: [PinPoint] = [],
         importedAsset: ImportedAssetInfo? = nil,
         history: HistoryStack = HistoryStack(),
-        lastStats: RenderStatsSnapshot? = nil
+        lastStats: RenderStatsSnapshot? = nil,
+        drawing2D: Drawing2DDocument? = nil
     ) {
         self.id = id
         self.name = name
@@ -83,10 +85,11 @@ struct ProjectTab: Codable, Equatable, Identifiable {
         self.importedAsset = importedAsset
         self.history = history
         self.lastStats = lastStats
+        self.drawing2D = drawing2D
     }
 
     private enum CodingKeys: String, CodingKey {
-        case id, name, slug, scadCode, messages, pins, importedAsset, history, lastStats
+        case id, name, slug, scadCode, messages, pins, importedAsset, history, lastStats, drawing2D
     }
 
     init(from decoder: Decoder) throws {
@@ -100,6 +103,7 @@ struct ProjectTab: Codable, Equatable, Identifiable {
         importedAsset = try c.decodeIfPresent(ImportedAssetInfo.self, forKey: .importedAsset)
         history = try c.decodeIfPresent(HistoryStack.self, forKey: .history) ?? HistoryStack()
         lastStats = try c.decodeIfPresent(RenderStatsSnapshot.self, forKey: .lastStats)
+        drawing2D = try c.decodeIfPresent(Drawing2DDocument.self, forKey: .drawing2D)
     }
 }
 

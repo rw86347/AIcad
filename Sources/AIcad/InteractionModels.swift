@@ -248,6 +248,18 @@ struct AIcadAction: Equatable {
     var zoom: Double? = nil
     /// verify_holes fields.
     var holeIndices: [Int]? = nil
+    /// create_2d_drawing / export_edm_dxf fields.
+    var sourceTab: String? = nil
+    var title: String? = nil
+    var outputPath: String? = nil
+    var exportDXF: Bool? = nil
+    var drawingSpecJSON: String? = nil
+
+    var drawingSpec: [String: Any]? {
+        guard let raw = drawingSpecJSON, let data = raw.data(using: .utf8),
+              let dict = try? JSONSerialization.jsonObject(with: data) as? [String: Any] else { return nil }
+        return dict
+    }
 
     // MARK: - Laser dot proposals
 
@@ -308,6 +320,10 @@ struct AIcadAction: Equatable {
             return "Captured inspection views."
         case "verify_holes":
             return "Starting per-hole confirmation, daylight ray test, and 3D bolt insertion verification."
+        case "create_2d_drawing":
+            return "Created the classic green-on-black 2D AutoCAD wire-EDM drawing."
+        case "export_edm_dxf":
+            return "Exported the wire-EDM AutoCAD R2000 (.dxf) file in millimeters."
         case "run_fit_test":
             return "Running the automated CAD Fit-Test Suite (Datum A flush faces, Datum B coaxial centering, Datum C virtual bolt & nut clearance)."
         case "create_tab":
@@ -495,6 +511,23 @@ enum AIcadActionParser {
             if let hi = json["holeIndices"] as? [Any] { parsed.holeIndices = hi.compactMap { ($0 as? Int) ?? (($0 as? NSNumber)?.intValue) } }
             parsed.pitchDeg = AIcadAction.number(json["pitchDeg"]) ?? AIcadAction.number(json["pitch"])
             parsed.zoom = AIcadAction.number(json["zoom"]) ?? AIcadAction.number(json["zoomFactor"])
+            parsed.sourceTab = AIcadAction.cleaned((json["source_tab"] as? String) ?? (json["sourceTab"] as? String))
+            parsed.title = AIcadAction.cleaned(json["title"] as? String)
+            parsed.outputPath = AIcadAction.cleaned((json["output_path"] as? String) ?? (json["outputPath"] as? String) ?? (json["path"] as? String))
+            if let ed = json["export_dxf"] ?? json["exportDXF"] {
+                if AIcadAction.isBoolean(ed), let n = ed as? NSNumber {
+                    parsed.exportDXF = n.boolValue
+                } else if let s = ed as? String {
+                    let low = s.trimmingCharacters(in: .whitespacesAndNewlines).lowercased()
+                    if low == "true" { parsed.exportDXF = true }
+                    else if low == "false" { parsed.exportDXF = false }
+                }
+            }
+            if let specObj = json["spec"] as? [String: Any],
+               let data = try? JSONSerialization.data(withJSONObject: specObj),
+               let str = String(data: data, encoding: .utf8) {
+                parsed.drawingSpecJSON = str
+            }
             if parsed.action == "create_tab" {
                 if parsed.name == nil { parsed.name = AIcadAction.cleaned(parsed.tab) }
                 if parsed.scad == nil {

@@ -69,6 +69,10 @@ struct AIcadApp: App {
                 Button("Export 3MF…") {
                     NotificationCenter.default.post(name: .aicadExport3MF, object: nil)
                 }
+
+                Button("Export Wire-EDM (.dxf)…") {
+                    NotificationCenter.default.post(name: .aicadExportDXF, object: nil)
+                }
             }
             CommandGroup(replacing: .undoRedo) {
                 Button("Undo") {

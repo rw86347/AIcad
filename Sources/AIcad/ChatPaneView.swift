@@ -87,7 +87,11 @@ struct ChatPaneView: View {
                 .disabled(store.mesh == nil)
                 .help("Capture Top, Bottom, Mating Seam, and Isometric inspection views into the chat")
                 Button {
-                    store.runFitTestFromUI()
+                    if store.lastFitTestReport != nil {
+                        store.showFitTestDetailSheet = true
+                    } else {
+                        store.runFitTestFromUI()
+                    }
                 } label: {
                     if let r = store.lastFitTestReport {
                         HStack(spacing: 4) {
@@ -100,8 +104,8 @@ struct ChatPaneView: View {
                     }
                 }
                 .controlSize(.small)
-                .disabled(store.tabs.count < 3)
-                .help("Run the GD&T Datum A/B/C Fit-Test Suite (flush mating, coaxial centering, virtual bolts & steel webs)")
+                .disabled(store.tabs.count < 3 && store.lastFitTestReport == nil)
+                .help(store.lastFitTestReport != nil ? "View Fit-Test report details, re-run, or ask AI to fix" : "Run the GD&T Datum A/B/C Fit-Test Suite (flush mating, coaxial centering, virtual bolts & steel webs)")
                 Button {
                     store.startHoleWizardFromUI()
                 } label: {

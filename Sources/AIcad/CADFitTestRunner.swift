@@ -239,7 +239,7 @@ enum AssemblySCADParser {
     }
 
     static func extractUseSlugs(_ text: String) -> [String] {
-        let pattern = #"(?:use|include)\s*<\s*parts/([a-zA-Z0-9_]+)\.scad\s*>"#
+        let pattern = #"(?:use|include)\s*<\s*(?:parts/)?([a-zA-Z0-9_]+)\.scad\s*>"#
         guard let regex = try? NSRegularExpression(pattern: pattern) else { return [] }
         let ns = text as NSString
         var out: [String] = []

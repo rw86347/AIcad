@@ -137,6 +137,13 @@ struct ContentView: View {
         .onReceive(NotificationCenter.default.publisher(for: .aicadSaveAs)) { _ in store.saveSCADFile(forcePanel: true) }
         .onReceive(NotificationCenter.default.publisher(for: .aicadExportSTL)) { _ in store.exportSTL() }
         .onReceive(NotificationCenter.default.publisher(for: .aicadExport3MF)) { _ in store.export3MF() }
+        .onReceive(NotificationCenter.default.publisher(for: .aicadExportDXF)) { _ in store.exportWireEDMDXFFromUI() }
+        .sheet(isPresented: $store.showFitTestDetailSheet) {
+            if let report = store.lastFitTestReport {
+                FitTestDetailSheet(report: report)
+                    .environmentObject(store)
+            }
+        }
         .onReceive(NotificationCenter.default.publisher(for: .aicadImport)) { _ in store.importModelPanel() }
         .onReceive(NotificationCenter.default.publisher(for: .aicadUndo)) { _ in store.undo() }
         .onReceive(NotificationCenter.default.publisher(for: .aicadRedo)) { _ in store.redo() }
@@ -233,6 +240,15 @@ struct TabChip: View {
 
     var body: some View {
         HStack(spacing: 6) {
+            if store.isSending && store.sendingTabID == tab.id {
+                ProgressView()
+                    .controlSize(.mini)
+                    .scaleEffect(0.7)
+            } else if tab.drawing2D != nil {
+                Image(systemName: "square.grid.3x3")
+                    .font(.system(size: 10, weight: .semibold))
+                    .foregroundStyle(.green)
+            }
             Text(tab.name)
                 .font(.callout.weight(isActive ? .semibold : .regular))
                 .lineLimit(1)
@@ -261,7 +277,6 @@ struct TabChip: View {
             store.promptRenameTab(id: tab.id)
         }
         .onTapGesture {
-            guard !store.isBusy else { return }
             Task { await store.selectTab(id: tab.id) }
         }
         .contextMenu {

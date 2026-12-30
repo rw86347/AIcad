@@ -6,6 +6,16 @@ struct Viewport3DView: View {
     @EnvironmentObject var store: CADStore
 
     var body: some View {
+        Group {
+            if let doc = store.activeDrawing2D {
+                Drawing2DViewportView(doc: doc, pngData: store.activeDrawing2DPNG)
+            } else {
+                viewport3DBody
+            }
+        }
+    }
+
+    private var viewport3DBody: some View {
         ZStack(alignment: .topLeading) {
             SceneKitContainer(store: store)
                 .background(Color(nsColor: NSColor(calibratedWhite: 0.12, alpha: 1)))

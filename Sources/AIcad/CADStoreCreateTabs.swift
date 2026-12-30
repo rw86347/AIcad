@@ -185,10 +185,12 @@ extension CADStore {
         appliedCode: Bool = false,
         render: Bool = true,
         postMessage: Bool = true,
+        originTabID: UUID? = nil,
         isCancelled: () -> Bool = { false }
     ) async {
         let actions = AIcadActionParser.parse(from: replyText)
-        let origin = activeTabID
+        let origin = originTabID ?? activeTabID
+        let userLeftOrigin = activeTabID != origin
         let lastCreate = actions.lastIndex(where: { $0.action == "create_tab" })
 
         // Existing tabs are known before execution; compute accurate fallback text first.
@@ -247,7 +249,7 @@ extension CADStore {
                     descriptions.append("I updated the \(tabs.first(where: { $0.id == id })?.name ?? "existing") tab.")
                 }
                 guard let id = result.id else { continue }
-                let shouldSelect = action.select ?? (index == lastCreate)
+                let shouldSelect = (action.select ?? (index == lastCreate)) && !userLeftOrigin
                 if shouldSelect {
                     requestedSelection = id
                     if activeTabID != id {
@@ -305,7 +307,7 @@ extension CADStore {
         }
 
         if !isCancelled() {
-            if let target = requestedSelection, activeTabID != target {
+            if let target = requestedSelection, activeTabID != target, !userLeftOrigin {
                 _ = await selectTab(id: target)
             }
             if render {
