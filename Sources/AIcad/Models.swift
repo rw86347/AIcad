@@ -18,6 +18,8 @@ struct ChatMessage: Identifiable, Equatable, Codable {
     var isError: Bool
     /// True when this message carries OpenSCAD code that was applied to the model.
     var appliedCode: Bool
+    /// Optional inspection image (PNG) shown as a thumbnail in the chat.
+    var imagePNG: Data? = nil
 
     init(
         id: UUID = UUID(),
@@ -25,7 +27,8 @@ struct ChatMessage: Identifiable, Equatable, Codable {
         text: String,
         date: Date = Date(),
         isError: Bool = false,
-        appliedCode: Bool = false
+        appliedCode: Bool = false,
+        imagePNG: Data? = nil
     ) {
         self.id = id
         self.role = role
@@ -33,6 +36,7 @@ struct ChatMessage: Identifiable, Equatable, Codable {
         self.date = date
         self.isError = isError
         self.appliedCode = appliedCode
+        self.imagePNG = imagePNG
     }
 }
 

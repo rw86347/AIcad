@@ -84,8 +84,12 @@ final class FitTestSuiteTests: XCTestCase {
         )
         XCTAssertTrue(passReport.datumAPass, passReport.contextText())
         XCTAssertTrue(passReport.datumBPass, passReport.contextText())
-        XCTAssertTrue(passReport.datumCPass, passReport.contextText())
-        XCTAssertTrue(passReport.overallPass, passReport.contextText())
+        // The previously "good" plate is caught by the new 3D opposing-mesh check: the transmission
+        // ears clip Main's M5 hole openings on the far side, and Main's flange covers two transmission holes.
+        XCTAssertFalse(passReport.datumCPass, passReport.contextText())
+        XCTAssertFalse(passReport.overallPass, passReport.contextText())
+        let clipped = passReport.assertions.filter { $0.id.hasPrefix("opposing_mesh_opening_") && $0.status == .fail }
+        XCTAssertFalse(clipped.isEmpty, passReport.contextText())
         XCTAssertFalse(passReport.blockingCenteringFailure)
     }
 

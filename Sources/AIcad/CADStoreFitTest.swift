@@ -21,6 +21,7 @@ extension CADStore {
         plateTabName: String? = nil,
         partATabName: String? = nil,
         partBTabName: String? = nil,
+        process: String? = nil,
         appendChatSummary: Bool = false
     ) async -> FitTestReport? {
         flushActiveTab()
@@ -40,8 +41,10 @@ extension CADStore {
             endActivity()
         }
 
+        let requested = ManufacturingProcess.parse(process) ?? .auto
+        let context = manufacturingContextText(explicit: process)
         let report = await Task.detached(priority: .userInitiated) {
-            CADFitTestRunner.run(plate: resolved.plate, partA: resolved.partA, partB: resolved.partB)
+            CADFitTestRunner.run(plate: resolved.plate, partA: resolved.partA, partB: resolved.partB, process: requested, manufacturingContext: context)
         }.value
 
         lastFitTestReport = report
@@ -151,6 +154,26 @@ extension CADStore {
                 return
             }
         }
+    }
+
+    /// Text used to infer the manufacturing process when it is "auto".
+    func manufacturingContextText(explicit: String?) -> String {
+        var parts: [String] = []
+        if let explicit { parts.append(explicit) }
+        parts.append(contentsOf: tabs.map { $0.name + "\n" + $0.scadCode })
+        parts.append(contentsOf: messages.filter { $0.role == .user }.suffix(12).map { $0.text })
+        return parts.joined(separator: "\n")
+    }
+
+    /// Handles a camera_inspect action from the AI.
+    func handleCameraInspect(_ action: AIcadAction) {
+        var body: [String: Any] = [:]
+        if let v = action.views { body["views"] = v }
+        if let v = action.view { body["view"] = v }
+        if let y = action.yawDeg { body["yawDeg"] = y }
+        if let p = action.pitchDeg { body["pitchDeg"] = p }
+        if let z = action.zoom { body["zoom"] = z }
+        cameraInspect(views: ViewportSnapshot.parseViews(body))
     }
 
     // MARK: - Resolution Helpers

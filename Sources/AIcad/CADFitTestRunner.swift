@@ -67,6 +67,7 @@ struct FitTestReport: Sendable {
     var clocking: ClockingRecommendation?
     var assertions: [FitTestAssertion]
     var computeMilliseconds: Double
+    var manufacturingProcess: String = "auto"
 
     var passCount: Int { assertions.filter { $0.status == .pass }.count }
     var failCount: Int { assertions.filter { $0.status == .fail }.count }
@@ -95,6 +96,7 @@ struct FitTestReport: Sendable {
             "totalCount": assertions.count,
             "summaryLine": summaryLine,
             "computeMs": (computeMilliseconds * 100).rounded() / 100,
+            "manufacturingProcess": manufacturingProcess,
             "assertions": assertions.map { $0.jsonObject() }
         ]
         if let clocking { o["clocking"] = clocking.jsonObject() }
@@ -563,7 +565,7 @@ enum CADFitTestRunner {
     static let boltAlignmentLimitMm: Double = 0.10
     static let boreClearanceMinMm: Double = 0.05
 
-    private struct PlateFrame {
+    struct PlateFrame {
         var axis: SIMD3<Double>
         var u: SIMD3<Double>
         var v: SIMD3<Double>
@@ -583,14 +585,14 @@ enum CADFitTestRunner {
         }
     }
 
-    private struct PlateHole2D {
+    struct PlateHole2D {
         var center2D: SIMD2<Double>
         var diameterMm: Double
         var depthMm: Double?
         var isBore: Bool
     }
 
-    static func run(plate: FitTestPartInput, partA: FitTestPartInput, partB: FitTestPartInput) -> FitTestReport {
+    static func run(plate: FitTestPartInput, partA: FitTestPartInput, partB: FitTestPartInput, process requestedProcess: ManufacturingProcess = .auto, manufacturingContext: String = "") -> FitTestReport {
         let t0 = CFAbsoluteTimeGetCurrent()
         var assertions: [FitTestAssertion] = []
 
@@ -860,8 +862,44 @@ enum CADFitTestRunner {
             ))
         }
 
+
+        // =====================================================================
+        // Generic 3D Opposing-Mesh Bolt & Wrench Clearance (actual triangles)
+        // =====================================================================
+        func collectBolts(_ holes: [MeshCircularFeature], prefix: String) -> [ClearanceBolt] {
+            var bolts: [ClearanceBolt] = []
+            for (idx, h) in holes.enumerated() {
+                let target = frame.project2D(h.center)
+                let spec = FastenerSpec.match(holeDiameterMm: h.diameterMm)
+                let plateHole = nearestPlateHole(target, in: allPlateCircular)
+                let dia = plateHole?.diameterMm ?? h.diameterMm
+                let tapped = plateHole.map { spec.isTappedPlateHole(diameterMm: $0.diameterMm, plateThicknessMm: frame.thickness) } ?? false
+                bolts.append(ClearanceBolt(index: idx + 1, label: "\(prefix) Bolt #\(idx + 1)", center2D: plateHole?.center2D ?? target, plateHoleRadius: dia * 0.5, spec: spec, tapped: tapped))
+            }
+            return bolts
+        }
+        assertions.append(contentsOf: opposingMeshClearanceChecks(
+            bolts: collectBolts(holesA, prefix: partA.name),
+            ownPartName: partA.name, ownSide: sideA, ownTris: aTris,
+            opposingPartName: partB.name, opposingTris: bTris, opposingBVH: bBVH,
+            plateName: plate.name, frame: frame))
+        assertions.append(contentsOf: opposingMeshClearanceChecks(
+            bolts: collectBolts(holesB, prefix: partB.name),
+            ownPartName: partB.name, ownSide: sideB, ownTris: bTris,
+            opposingPartName: partA.name, opposingTris: aTris, opposingBVH: aBVH,
+            plateName: plate.name, frame: frame))
+
+        // =====================================================================
+        // Manufacturing Process Gate (wire-EDM straight-through cuts)
+        // =====================================================================
+        let resolvedProcess = ManufacturingProcess.resolve(requestedProcess, context: manufacturingContext + "\n" + plate.name)
+        if let gate = manufacturingGate(process: resolvedProcess, requested: requestedProcess, plateTris: plateTris, plateName: plate.name, frame: frame) {
+            assertions.append(gate)
+        }
+
         let datumCPass = assertions.filter { $0.datum == "Datum C" }.allSatisfy { $0.status == .pass }
-        let overallPass = datumAPass && datumBPass && datumCPass
+        let manufacturingPass = assertions.filter { $0.datum == "Manufacturing" }.allSatisfy { $0.status != .fail }
+        let overallPass = datumAPass && datumBPass && datumCPass && manufacturingPass
         let ms = (CFAbsoluteTimeGetCurrent() - t0) * 1000.0
 
         return FitTestReport(
@@ -876,7 +914,8 @@ enum CADFitTestRunner {
             plateThicknessMm: frame.thickness,
             clocking: clockingRec,
             assertions: assertions,
-            computeMilliseconds: ms
+            computeMilliseconds: ms,
+            manufacturingProcess: resolvedProcess.rawValue
         )
     }
 

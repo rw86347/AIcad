@@ -80,6 +80,12 @@ struct ChatPaneView: View {
                 .controlSize(.small)
                 .disabled(store.mesh == nil)
                 .help("Ask AI to inspect the current 3D render now")
+                Button("Inspect Views") {
+                    store.inspectViewsFromUI()
+                }
+                .controlSize(.small)
+                .disabled(store.mesh == nil)
+                .help("Capture Top, Bottom, Mating Seam, and Isometric inspection views into the chat")
                 Button {
                     store.runFitTestFromUI()
                 } label: {
@@ -390,6 +396,13 @@ private struct MessageBubble: View {
                 Text(message.text)
                     .font(.callout)
                     .textSelection(.enabled)
+                if let png = message.imagePNG, let img = NSImage(data: png) {
+                    Image(nsImage: img)
+                        .resizable()
+                        .aspectRatio(contentMode: .fit)
+                        .frame(maxWidth: 520)
+                        .clipShape(RoundedRectangle(cornerRadius: 6))
+                }
                 if message.appliedCode {
                     Label("Model updated", systemImage: "cube")
                         .font(.caption2)

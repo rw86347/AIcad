@@ -287,6 +287,8 @@ enum IPCRouter {
             return await analyzeContactEndpoint(request)
         case ("POST", "/fit-test"):
             return await fitTestEndpoint(request)
+        case ("POST", "/camera/inspect"), ("GET", "/camera/inspect"):
+            return await cameraInspectEndpoint(request)
         case ("GET", "/tabs"):
             return await listTabs()
         case ("POST", "/tabs"):
@@ -760,6 +762,7 @@ enum IPCRouter {
         let plate = body["plate"] as? String
         let partA = body["partA"] as? String
         let partB = body["partB"] as? String
+        let process = body["process"] as? String
         let report: FitTestReport? = await MainActor.run {
             Task {
                 await store.runFitTest(
@@ -767,6 +770,7 @@ enum IPCRouter {
                     plateTabName: plate,
                     partATabName: partA,
                     partBTabName: partB,
+                    process: process,
                     appendChatSummary: false
                 )
             }
@@ -775,6 +779,29 @@ enum IPCRouter {
             return .error("No Assembly tab combining an adapter plate and 2 parts was found (or meshes failed to render).", status: 400)
         }
         return .json(report.jsonObject())
+    }
+
+    private static func cameraInspectEndpoint(_ request: IPCRequest) async -> IPCResponse {
+        let body = jsonBody(request) ?? [:]
+        guard let store = await MainActor.run(body: { store() }) else { return .error("AIcad store is not ready", status: 503) }
+        let views = ViewportSnapshot.parseViews(body)
+        let post = (body["postToChat"] as? Bool) ?? false
+        let result: CameraInspectResult? = await MainActor.run { store.cameraInspect(views: views, postToChat: post) }
+        guard let result else { return .error("Could not capture inspection views (no model rendered or viewport not ready).", status: 400) }
+        let format = ((body["format"] as? String) ?? request.query["format"] ?? "json").lowercased()
+        if format == "png" {
+            return IPCResponse(status: 200, contentType: "image/png", body: result.png)
+        }
+        let path = await MainActor.run { store.lastInspectionPath }
+        var obj: [String: Any] = [
+            "ok": true,
+            "views": result.views,
+            "width": result.width,
+            "height": result.height,
+            "pngBase64": result.png.base64EncodedString()
+        ]
+        if let path { obj["path"] = path }
+        return .json(obj)
     }
 
     private static func analyzeContactEndpoint(_ request: IPCRequest) async -> IPCResponse {

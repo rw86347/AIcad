@@ -75,6 +75,8 @@ final class CADStore: ObservableObject {
     var suppressHistory = false
 
     @Published var lastFitTestReport: FitTestReport?
+    var lastInspectionPNG: Data?
+    var lastInspectionPath: String?
     @Published var isRunningFitTest = false
 
     private var grokTask: Task<GrokReply, Error>?
@@ -460,6 +462,9 @@ final class CADStore: ObservableObject {
                     pushHistory("AI updated the model")
                 }
                 await executeTabActions(in: reply.text, appliedCode: appliedCode, isCancelled: { self.cancelRequested })
+                if !cancelRequested, let cam = AIcadActionParser.parse(from: reply.text).first(where: { $0.action == "camera_inspect" }) {
+                    handleCameraInspect(cam)
+                }
                 if !cancelRequested {
                     await runAutoFitTestLoop(maxPasses: 2)
                 }
@@ -513,8 +518,12 @@ final class CADStore: ObservableObject {
                         plateTabName: fitAction.plate,
                         partATabName: fitAction.partA,
                         partBTabName: fitAction.partB,
+                        process: fitAction.process,
                         appendChatSummary: true
                     )
+                }
+                if let cam = actions.first(where: { $0.action == "camera_inspect" }), !cancelRequested {
+                    handleCameraInspect(cam)
                 }
                 if wantsPlacedPin && wantsOverlay {
                     moveOverlayMode = false
@@ -562,7 +571,9 @@ final class CADStore: ObservableObject {
 
         // Let SwiftUI push the latest mesh into the SceneKit view before snapshotting.
         try? await Task.sleep(nanoseconds: 400_000_000)
-        var image = ViewportSnapshot.png(width: 800, height: 600, angle: "iso", yaw: nil, pitch: nil)
+        // Multi-angle inspection sheet (Top, Bottom, Mating Seam, Isometric) so alignment is visible from above and below.
+        let sheet = ViewportSnapshot.inspect(views: CameraInspectView.defaultSheet, width: 1200, height: 900)
+        var image = sheet?.png ?? ViewportSnapshot.png(width: 800, height: 600, angle: "iso", yaw: nil, pitch: nil)
         if image == nil {
             image = try? await OpenSCADEngine.renderPNG(
                 scad: project.scadCode,
@@ -583,7 +594,7 @@ final class CADStore: ObservableObject {
         let combined = Array(userRequests.suffix(8)).joined(separator: "\n\nFollow-up request: \n")
         let request = !combined.isEmpty ? combined : (lastUserRequest.isEmpty ? "(not recorded; judge the model on its own merits)" : lastUserRequest)
         let prompt = """
-        Visual self-review. The attached image is an isometric snapshot of the 3D model produced by the current OpenSCAD code.
+        Visual self-review. The attached image is a 4-panel inspection sheet of the 3D model produced by the current OpenSCAD code: TOP (looking straight down), BOTTOM (looking straight up), MATING SEAM (close-up of the joint), and ISOMETRIC. For assemblies, use TOP and BOTTOM to check that every bolt hole lines up and that no ear, rib, or housing clips a hole; you can request other angles with the camera_inspect action.
 
         Original user request:
         \(request)

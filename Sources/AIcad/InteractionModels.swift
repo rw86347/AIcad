@@ -238,6 +238,14 @@ struct AIcadAction: Equatable {
     var plate: String? = nil
     var partA: String? = nil
     var partB: String? = nil
+    /// run_fit_test manufacturing process (wire_edm, cnc, 3d_print, auto).
+    var process: String? = nil
+    /// camera_inspect fields.
+    var views: [String]? = nil
+    var view: String? = nil
+    var yawDeg: Double? = nil
+    var pitchDeg: Double? = nil
+    var zoom: Double? = nil
 
     // MARK: - Laser dot proposals
 
@@ -294,6 +302,8 @@ struct AIcadAction: Equatable {
             }
             text += " " + (note ?? "Drag it into position to adjust the placement.")
             return text
+        case "camera_inspect":
+            return "Captured inspection views."
         case "run_fit_test":
             return "Running the automated CAD Fit-Test Suite (Datum A flush faces, Datum B coaxial centering, Datum C virtual bolt & nut clearance)."
         case "create_tab":
@@ -474,6 +484,12 @@ enum AIcadActionParser {
             parsed.plate = AIcadAction.cleaned(json["plate"] as? String)
             parsed.partA = AIcadAction.cleaned(json["partA"] as? String)
             parsed.partB = AIcadAction.cleaned(json["partB"] as? String)
+            parsed.process = AIcadAction.cleaned(json["process"] as? String)
+            if let vs = json["views"] as? [Any] { parsed.views = vs.compactMap { ($0 as? String) ?? (($0 as? [String: Any])?["view"] as? String) } }
+            parsed.view = AIcadAction.cleaned(json["view"] as? String)
+            parsed.yawDeg = AIcadAction.number(json["yawDeg"]) ?? AIcadAction.number(json["yaw"])
+            parsed.pitchDeg = AIcadAction.number(json["pitchDeg"]) ?? AIcadAction.number(json["pitch"])
+            parsed.zoom = AIcadAction.number(json["zoom"]) ?? AIcadAction.number(json["zoomFactor"])
             if parsed.action == "create_tab" {
                 if parsed.name == nil { parsed.name = AIcadAction.cleaned(parsed.tab) }
                 if parsed.scad == nil {

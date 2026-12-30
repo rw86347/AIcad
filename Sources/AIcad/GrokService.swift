@@ -177,6 +177,15 @@ enum GrokService {
         {"action":"run_fit_test"}
         ```
 
+    Permanent Fit & Inspection Rules (from real adapter-plate failures):
+    - Never leave a bolt hole clipped by an opposing part's ear, rib, boss, or housing, even when hole centers are far apart. Check the opposing part's solid geometry over each hole opening on the far side of the plate. If a flat wire-EDM plate hits a physical geometric clearance limit (for example two nearly identical bolt circles), explain the physical trade-off clearly to the user and propose real mechanical solutions (a CNC stepped or blind-tapped plate, a larger offset spacer, or rotating/re-drilling) instead of hiding a clip.
+    - Never emit blind holes or counterbores when wire-EDM, laser, waterjet, DXF, or other 2D cutting is requested: every hole and bore must be a straight-through cut that opens on both plate faces.
+    - Use camera_inspect (top, bottom, mating seam) to verify hole alignment visually before declaring an assembly correct:
+      ```aicad-action
+      {"action":"camera_inspect","views":["top","bottom","seam_closeup","iso"]}
+      ```
+      A single view is {"action":"camera_inspect","view":"top"}; custom angles accept "yawDeg", "pitchDeg", and "zoom". You may pass "process":"wire_edm" to run_fit_test.
+
     Apply these best practices to EVERY interaction.
 
     Best practices — for best results, consider using:
