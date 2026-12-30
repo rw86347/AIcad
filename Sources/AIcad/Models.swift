@@ -190,7 +190,7 @@ final class AppSettings: ObservableObject {
             keyStorageNote = "Loaded the key from ~/.ssh/openai.key."
         } else if let grokKey = Self.openAIKeysFileGrokKey() {
             apiKey = grokKey
-            keyStorageNote = "Loaded the Grok key from ~/.ssh/openAI.keys."
+            keyStorageNote = "Loaded the AI key from ~/.ssh/openAI.keys."
         } else {
             apiKey = ""
             keyStorageNote = "No API key saved yet. You can also put one in ~/.ssh/openai.key."
@@ -292,7 +292,7 @@ final class AppSettings: ObservableObject {
             } else if Self.keyFileAPIKey() != nil {
                 keyStorageNote = "Loaded the key from ~/.ssh/openai.key."
             } else if Self.openAIKeysFileGrokKey() != nil {
-                keyStorageNote = "Loaded the Grok key from ~/.ssh/openAI.keys."
+                keyStorageNote = "Loaded the AI key from ~/.ssh/openAI.keys."
             } else {
                 keyStorageNote = "No API key saved yet."
             }

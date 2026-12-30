@@ -149,7 +149,7 @@ final class PlacePinTests: XCTestCase {
         XCTAssertEqual(floating.z, 9.875)
         XCTAssertTrue(floating.floating)
         XCTAssertTrue(store.pins.isEmpty)
-        XCTAssertEqual(store.pinPrompt, "Grok placed a red laser dot (Bore center) — drag to adjust or click Done ✓")
+        XCTAssertEqual(store.pinPrompt, "AI placed a red laser dot (Bore center) — drag to adjust or click Done ✓")
 
         store.nudgePendingFloatingPin(dx: 1, dy: -2, dz: 3)
         let moved = try XCTUnwrap(store.pendingPin)

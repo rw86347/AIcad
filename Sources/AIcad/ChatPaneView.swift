@@ -27,7 +27,7 @@ struct ChatPaneView: View {
                 banner(text: error, color: .red, actionTitle: nil, action: nil)
             }
             if let error = store.compileError {
-                banner(text: error, color: .orange, actionTitle: "Ask Grok to Fix") {
+                banner(text: error, color: .orange, actionTitle: "Ask AI to Fix") {
                     store.askGrokToFix()
                 }
             }
@@ -58,7 +58,7 @@ struct ChatPaneView: View {
     private var header: some View {
         HStack {
             VStack(alignment: .leading, spacing: 2) {
-                Text("Grok")
+                Text("AI")
                     .font(.headline)
                 Text(store.settings.model)
                     .font(.caption)
@@ -73,13 +73,29 @@ struct ChatPaneView: View {
                     set: { store.settings.saveAutoVisualReview($0) }
                 ))
                 .toggleStyle(.checkbox)
-                .help("After each new render, Grok looks at a snapshot and may refine the model once")
+                .help("After each new render, AI looks at a snapshot and may refine the model once")
                 Button("Review Render") {
                     store.reviewRender()
                 }
                 .controlSize(.small)
                 .disabled(store.mesh == nil)
-                .help("Ask Grok to inspect the current 3D render now")
+                .help("Ask AI to inspect the current 3D render now")
+                Button {
+                    store.runFitTestFromUI()
+                } label: {
+                    if let r = store.lastFitTestReport {
+                        HStack(spacing: 4) {
+                            Image(systemName: r.overallPass ? "checkmark.seal.fill" : "exclamationmark.triangle.fill")
+                                .foregroundStyle(r.overallPass ? .green : .red)
+                            Text(r.overallPass ? "Fit-Test \(r.passCount)/\(r.assertions.count)" : "Fit-Test \(r.failCount) FAIL")
+                        }
+                    } else {
+                        Text("Fit-Test")
+                    }
+                }
+                .controlSize(.small)
+                .disabled(store.tabs.count < 3)
+                .help("Run the GD&T Datum A/B/C Fit-Test Suite (flush mating, coaxial centering, virtual bolts & steel webs)")
             }
         }
         .padding(.horizontal, 14)
@@ -123,7 +139,7 @@ struct ChatPaneView: View {
         VStack(alignment: .leading, spacing: 12) {
             Text("Describe the part you want")
                 .font(.title3.weight(.semibold))
-            Text("Grok writes OpenSCAD, and AIcad renders it on the right. Follow-ups like “make it 5 mm taller” edit the current model.")
+            Text("AI writes OpenSCAD, and AIcad renders it on the right. Follow-ups like “make it 5 mm taller” edit the current model.")
                 .font(.callout)
                 .foregroundStyle(.secondary)
                 .fixedSize(horizontal: false, vertical: true)
@@ -347,7 +363,7 @@ private struct LiveStreamView: View {
             }
             if !store.liveReply.isEmpty {
                 VStack(alignment: .leading, spacing: 4) {
-                    Text("Grok · writing…")
+                    Text("AI · writing…")
                         .font(.caption2.weight(.semibold))
                         .foregroundStyle(.secondary)
                     Text(store.liveReply)
@@ -368,7 +384,7 @@ private struct MessageBubble: View {
         HStack {
             if message.role == .user { Spacer(minLength: 36) }
             VStack(alignment: .leading, spacing: 4) {
-                Text(message.role == .user ? "You" : "Grok")
+                Text(message.role == .user ? "You" : "AI")
                     .font(.caption2.weight(.semibold))
                     .foregroundStyle(.secondary)
                 Text(message.text)

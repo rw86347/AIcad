@@ -17,29 +17,29 @@ enum GrokError: LocalizedError, Equatable {
     var errorDescription: String? {
         switch self {
         case .missingAPIKey:
-            return "No Grok API key is set. Open Settings (Command-,) and paste your xAI API key."
+            return "No AI API key is set. Open Settings (Command-,) and paste your xAI API key."
         case .invalidEndpoint:
-            return "The Grok API endpoint URL is not valid."
+            return "The AI API endpoint URL is not valid."
         case .http(let code, let message):
             let detail = message.trimmingCharacters(in: .whitespacesAndNewlines)
             switch code {
             case 401:
-                return "Grok rejected the API key (HTTP 401). Check the key in Settings."
+                return "AI rejected the API key (HTTP 401). Check the key in Settings."
             case 403:
-                return "Grok refused this request (HTTP 403). \(detail)"
+                return "AI refused this request (HTTP 403). \(detail)"
             case 404:
-                return "Grok could not find that model or endpoint (HTTP 404). \(detail)"
+                return "AI could not find that model or endpoint (HTTP 404). \(detail)"
             case 429:
-                return "Grok rate limit reached (HTTP 429). Wait a moment and try again."
+                return "AI rate limit reached (HTTP 429). Wait a moment and try again."
             default:
-                return "Grok API error (HTTP \(code)). \(detail)"
+                return "AI API error (HTTP \(code)). \(detail)"
             }
         case .emptyResponse:
-            return "Grok returned an empty response."
+            return "AI returned an empty response."
         case .decoding(let message):
-            return "Could not read Grok's response: \(message)"
+            return "Could not read AI's response: \(message)"
         case .network(let message):
-            return "Network error talking to Grok: \(message)"
+            return "Network error talking to AI: \(message)"
         }
     }
 }
@@ -151,6 +151,31 @@ enum GrokService {
           ```
           An assembly tab must reuse the existing tabs with use <parts/<slug>.scad>; and <slug>();, and should give each part a distinct color(...). Never make a tab use its own module.
         - If the user asks to see a new part or an assembly in another tab, create those tabs yourself with create_tab.
+
+    Permanent Mechanical Engineering, GD&T & Mating Playbook (Industry Best Practices — ZERO Shortcuts):
+    - Ask Before Assuming on Mounting: Whenever a user asks to mate or adapt two parts and has NOT specified key mounting decisions, ask 2–4 short, concrete engineering questions BEFORE guessing (with {"action":"ask_question"} so the bell rings):
+      1. Which exact faces mate (and whether a shaft or pilot boss passes through the plate)?
+      2. Fastener strategy: tapped holes directly in the steel plate, through-bolts with nuts, or counterbored socket-head cap screws (crucial when opposite flanges or bolt circles are close)?
+      3. Clocking/orientation: is there a required rotational orientation, or may you clock freely for maximum bolt clearance?
+      4. Manufacturing method: flat wire-EDM (straight-through 2D cuts only) vs. CNC milling (allows counterbores/stepped recesses) vs. 3D printing?
+      (If the user's prompt already specifies these or says "use best industry standard / optimize and build now", proceed directly without stalling.)
+    - Strict GD&T Datum Order (Datum A -> Datum B -> Datum C):
+      * DATUM A (Flush Mating Faces — Flange Plane != Shaft/Spline Tip): A laser dot placed on a shaft or spline tip (e.g. Y = -37.60 mm on a NEMA-23 motor) defines Datum B (the coaxial centerline), NEVER Datum A (the axial mating plane)! Datum A is ALWAYS the flat bolt-hole mounting flange face (e.g. Y = -17.00 mm where the 4 mounting holes sit), which MUST sit flush (gap <= 0.20 mm, zero solid interference) against the adapter plate face (Z = 0) so protruding pilot bosses (e.g. ⌀38.09 mm) and shafts (e.g. ⌀6.35 mm) pass cleanly THROUGH the plate's center bore into the opposing part!
+      * DATUM B (Coaxial Centering Gate FIRST): Align Part A's shaft/pilot centerline, the Adapter Plate's center bore, and Part B's central bore coaxially within < 0.05 mm BEFORE trusting or projecting bolt touch patterns. Give the center bore positive clearance (>= 0.20 mm on diameter over any protruding pilot boss/shaft, e.g. ⌀38.30 mm for a ⌀38.09 mm pilot boss).
+      * DATUM C (Exact Measured Bolt Patterns, Clocking, ISO 273/4762 Fasteners & Wire-EDM Steel Webs):
+        - NEVER guess hole counts or coordinates from bounding boxes! Always use the EXACT measured hole coordinates and diameters from both tabs' Detected Holes/Bores summaries.
+        - Optimize clocking (rotate([0, 0, angle])) so Part A and Part B bolt patterns maximize minimum hole-to-hole separation.
+        - Choose ISO 273 / ISO 4762 / Machinery's Handbook hole sizes: when an opposing part's flange/housing overlaps the back of a bolt hole (blocking a nut) OR when two bolt circles are close (e.g. 66.67 mm vs 66.00 mm), use TAPPED holes directly in steel plates (>= 1.25×D thick: M3 tap drill ⌀2.5 mm, M4 ⌀3.3 mm, M5 ⌀4.2 mm, M6 ⌀5.0 mm, M8 ⌀6.8 mm) so bolts thread from each part's own free side with zero opposing nut collision and maximum solid steel web! Otherwise use ISO 273 normal clearance holes (M3 = 3.4 mm, M4 = 4.5 mm, M5 = 5.5 mm, M6 = 6.6 mm).
+        - Maintain >= 1.5×D minimum distance from every hole center to the outer plate edge, and strong solid steel webs between holes and bores (>= 3.0 mm whenever geometry permits, never < 1.2 mm).
+    - Clean Assembly Coordinate Convention:
+      * Design the Adapter Plate flat in XY sitting on Z = 0..thickness (e.g. 3/8" = 9.525 mm) with its center bore at (0, 0).
+      * In the Assembly tab, place adapter_plate(); at the origin (Z = 0..thickness), orient & translate Part A so its flat bolt-hole flange sits flush at Z = 0 with its shaft/pilot pointing +Z through the plate bore (for a part whose mating flange is at (cx, fy, cz) with outward normal [0, -1, 0], translate([-cx, -cz, fy]) rotate([-90, 0, 0]) part_a(); maps (cx, fy, cz) -> (0, 0, 0) and normal [0, -1, 0] -> [0, 0, +1]!), and place Part B at Z = thickness with its mating face pointing -Z flush on Z = thickness.
+      * Every bolt hole in Adapter Plate must have a clean, unobstructed line-of-sight straight through both the plate and the mating part's flange/ear.
+    - Automated Mechanical Fit-Testing (run_fit_test):
+      * AIcad automatically runs the GD&T Fit-Test Suite on your Adapter Plate and Assembly (checking Datum A flush faces, Datum B < 0.05 mm coaxiality & bore clearance, and Datum C virtual bolt drop, head/nut clearance, clocking, edge distance, and steel web). You can also trigger it explicitly with:
+        ```aicad-action
+        {"action":"run_fit_test"}
+        ```
 
     Apply these best practices to EVERY interaction.
 
@@ -330,17 +355,22 @@ enum GrokService {
         request.timeoutInterval = 600
         request.httpBody = try JSONSerialization.data(withJSONObject: body, options: [])
 
-        let bytes: URLSession.AsyncBytes
-        let response: URLResponse
-        do {
-            (bytes, response) = try await longSession.bytes(for: request)
-        } catch {
-            if error is CancellationError || (error as? URLError)?.code == .cancelled { throw CancellationError() }
-            throw GrokError.network(error.localizedDescription)
-        }
-
-        let status = (response as? HTTPURLResponse)?.statusCode ?? 0
-        if status < 200 || status >= 300 {
+        var bytes: URLSession.AsyncBytes!
+        var status = 0
+        for attempt in 0...1 {
+            let response: URLResponse
+            do {
+                (bytes, response) = try await longSession.bytes(for: request)
+            } catch {
+                if error is CancellationError || (error as? URLError)?.code == .cancelled { throw CancellationError() }
+                if attempt == 0 {
+                    try? await Task.sleep(nanoseconds: 2_000_000_000)
+                    continue
+                }
+                throw GrokError.network(error.localizedDescription)
+            }
+            status = (response as? HTTPURLResponse)?.statusCode ?? 0
+            if status >= 200 && status < 300 { break }
             var errorData = Data()
             do {
                 for try await byte in bytes {
@@ -348,7 +378,12 @@ enum GrokService {
                     if errorData.count > 64_000 { break }
                 }
             } catch {}
-            throw GrokError.http(status, apiErrorMessage(from: errorData))
+            let msg = apiErrorMessage(from: errorData)
+            if attempt == 0 && (status == 500 || status == 502 || status == 503 || status == 504) {
+                try? await Task.sleep(nanoseconds: 2_000_000_000)
+                continue
+            }
+            throw GrokError.http(status, msg)
         }
 
         var content = ""

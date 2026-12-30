@@ -233,6 +233,11 @@ struct AIcadAction: Equatable {
     var name: String? = nil
     var scad: String? = nil
     var select: Bool? = nil
+    /// run_fit_test fields.
+    var assembly: String? = nil
+    var plate: String? = nil
+    var partA: String? = nil
+    var partB: String? = nil
 
     // MARK: - Laser dot proposals
 
@@ -289,6 +294,8 @@ struct AIcadAction: Equatable {
             }
             text += " " + (note ?? "Drag it into position to adjust the placement.")
             return text
+        case "run_fit_test":
+            return "Running the automated CAD Fit-Test Suite (Datum A flush faces, Datum B coaxial centering, Datum C virtual bolt & nut clearance)."
         case "create_tab":
             guard let tabName = AIcadAction.cleaned(name) ?? AIcadAction.cleaned(tab) else {
                 return "I couldn't create a tab because I didn't provide a tab name."
@@ -463,6 +470,10 @@ enum AIcadActionParser {
             }
             parsed.name = AIcadAction.cleaned(json["name"] as? String)
             parsed.scad = (json["scad"] as? String) ?? (json["scadCode"] as? String)
+            parsed.assembly = AIcadAction.cleaned(json["assembly"] as? String)
+            parsed.plate = AIcadAction.cleaned(json["plate"] as? String)
+            parsed.partA = AIcadAction.cleaned(json["partA"] as? String)
+            parsed.partB = AIcadAction.cleaned(json["partB"] as? String)
             if parsed.action == "create_tab" {
                 if parsed.name == nil { parsed.name = AIcadAction.cleaned(parsed.tab) }
                 if parsed.scad == nil {

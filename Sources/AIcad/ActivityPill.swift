@@ -24,7 +24,7 @@ struct ActivityPill: View {
                         .font(compact ? .caption.weight(.semibold) : .headline)
                         .lineLimit(1)
                     if !compact {
-                        Text("Working for \(aicadElapsedText(since: store.activityStartDate, now: context.date)). Grok can take a few minutes on detailed models.")
+                        Text("Working for \(aicadElapsedText(since: store.activityStartDate, now: context.date)). AI can take a few minutes on detailed models.")
                             .font(.caption)
                             .foregroundStyle(.secondary)
                     }
@@ -37,7 +37,7 @@ struct ActivityPill: View {
                     store.cancelCurrentOperation()
                 }
                 .controlSize(compact ? .small : .regular)
-                .help("Stop the current Grok request or render")
+                .help("Stop the current AI request or render")
             }
             .padding(.horizontal, compact ? 8 : 14)
             .padding(.vertical, compact ? 4 : 10)

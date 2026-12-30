@@ -74,10 +74,13 @@ final class CADStore: ObservableObject {
     /// Set while undo/redo/history jumps re-render, so those renders are not recorded again.
     var suppressHistory = false
 
-    private var grokTask: Task<GrokReply, Error>?
-    private var cancelRequested = false
+    @Published var lastFitTestReport: FitTestReport?
+    @Published var isRunningFitTest = false
 
-    var isBusy: Bool { isSending || isRendering }
+    private var grokTask: Task<GrokReply, Error>?
+    var cancelRequested = false
+
+    var isBusy: Bool { isSending || isRendering || isRunningFitTest }
 
     let settings = AppSettings.shared
 
@@ -342,15 +345,15 @@ final class CADStore: ObservableObject {
     func appendReasoning(_ delta: String) {
         guard isSending else { return }
         liveReasoning += delta
-        if activeStage.hasPrefix("Asking Grok") {
-            activeStage = "Grok is thinking (\(settings.model))…"
+        if activeStage.hasPrefix("Asking AI") {
+            activeStage = "AI is thinking (\(settings.model))…"
         }
     }
 
     func appendReply(_ delta: String) {
         guard isSending else { return }
         liveReply += delta
-        let stage = "Grok is writing the reply (\(settings.model))…"
+        let stage = "AI is writing the reply (\(settings.model))…"
         if activeStage != stage {
             activeStage = stage
             statusText = stage
@@ -391,7 +394,7 @@ final class CADStore: ObservableObject {
         isSending = true
         cancelRequested = false
         chatError = nil
-        beginStage("Asking Grok (\(settings.model))…")
+        beginStage("Asking AI (\(settings.model))…")
         defer {
             isSending = false
             grokTask = nil
@@ -454,9 +457,12 @@ final class CADStore: ObservableObject {
                     project.isDirty = true
                     appliedCode = true
                     await renderCurrent()
-                    pushHistory("Grok updated the model")
+                    pushHistory("AI updated the model")
                 }
                 await executeTabActions(in: reply.text, appliedCode: appliedCode, isCancelled: { self.cancelRequested })
+                if !cancelRequested {
+                    await runAutoFitTestLoop(maxPasses: 2)
+                }
                 if !cancelRequested { SoundNotifier.ring() }
                 return
             }
@@ -471,9 +477,9 @@ final class CADStore: ObservableObject {
                 project.isDirty = true
                 let message = ChatMessage(role: .assistant, text: assistantMessage(for: reply.text, appliedCode: true), appliedCode: true)
                 messages.append(message)
-                statusText = "Grok updated the model"
+                statusText = "AI updated the model"
                 await renderCurrent()
-                pushHistory("Grok updated the model")
+                pushHistory("AI updated the model")
                 if wantsPlacedPin {
                     if !cancelRequested {
                         if wantsOverlay { await handleOverlayActions(in: reply.text) }
@@ -496,11 +502,20 @@ final class CADStore: ObservableObject {
                 }
             } else {
                 messages.append(ChatMessage(role: .assistant, text: assistantMessage(for: reply.text)))
-                statusText = "Grok replied"
+                statusText = "AI replied"
                 if wantsPlacedPin && wantsOverlay {
                     await handleOverlayActions(in: reply.text)
                 }
                 handleActions(in: reply.text, appliedCode: false)
+                if let fitAction = actions.first(where: { $0.action == "run_fit_test" }), !cancelRequested {
+                    await runFitTest(
+                        assemblyTabName: fitAction.assembly,
+                        plateTabName: fitAction.plate,
+                        partATabName: fitAction.partA,
+                        partBTabName: fitAction.partB,
+                        appendChatSummary: true
+                    )
+                }
                 if wantsPlacedPin && wantsOverlay {
                     moveOverlayMode = false
                 }
@@ -515,7 +530,7 @@ final class CADStore: ObservableObject {
             let message = error.localizedDescription
             chatError = message
             messages.append(ChatMessage(role: .assistant, text: message, isError: true))
-            statusText = "Grok request failed"
+            statusText = "AI request failed"
         }
     }
 
@@ -524,7 +539,7 @@ final class CADStore: ObservableObject {
     func reviewRender() {
         guard !isBusy else { return }
         guard mesh != nil, !project.scadCode.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty else {
-            chatError = "Render a model before asking Grok to review it."
+            chatError = "Render a model before asking AI to review it."
             return
         }
         Task { await visualReview(automatic: false) }
@@ -536,7 +551,7 @@ final class CADStore: ObservableObject {
         guard mesh != nil else { return }
         isSending = true
         cancelRequested = false
-        beginStage("Grok inspecting 3D render…")
+        beginStage("AI inspecting 3D render…")
         defer {
             isSending = false
             grokTask = nil
@@ -592,7 +607,7 @@ final class CADStore: ObservableObject {
         Only if you have verified every requested feature and all of them match, briefly confirm the features you checked, say that it looks good, and do NOT output any code block.
         """
 
-        messages.append(ChatMessage(role: .user, text: automatic ? "Visual review: Grok is inspecting the 3D render." : "Review Render: please inspect the current 3D render."))
+        messages.append(ChatMessage(role: .user, text: automatic ? "Visual review: AI is inspecting the 3D render." : "Review Render: please inspect the current 3D render."))
 
         let key = settings.effectiveAPIKey
         let model = settings.model
@@ -652,7 +667,7 @@ final class CADStore: ObservableObject {
                 project.isDirty = true
                 let message = ChatMessage(role: .assistant, text: assistantMessage(for: reply.text, appliedCode: true), appliedCode: true)
                 messages.append(message)
-                statusText = "Grok refined the model after visual review"
+                statusText = "AI refined the model after visual review"
                 isSending = false
                 await renderCurrent()
                 pushHistory("Visual review refinement")

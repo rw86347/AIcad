@@ -51,7 +51,7 @@ extension CADStore {
                 }
                 tab.scadCode = code
                 tab.history.push(HistoryEntry(
-                    summary: "Grok updated tab \(tab.name)",
+                    summary: "AI updated tab \(tab.name)",
                     scadCode: code, pins: tab.pins,
                     importedAsset: tab.importedAsset, messageCount: tab.messages.count
                 ))
@@ -77,7 +77,7 @@ extension CADStore {
             let code = newCode ?? ""
             var newHistory = HistoryStack()
             newHistory.push(HistoryEntry(
-                summary: "Grok created tab \(name)",
+                summary: "AI created tab \(name)",
                 scadCode: code, pins: [], importedAsset: nil, messageCount: 0
             ))
             let tab = ProjectTab(

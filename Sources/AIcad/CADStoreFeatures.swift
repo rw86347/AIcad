@@ -120,7 +120,7 @@ extension CADStore {
         awaitingConfirmation = false
         if canUndo { undo() }
         messages.append(ChatMessage(role: .assistant, text: "I undid that change. What should I adjust?"))
-        statusText = "Undid the last change. Tell Grok what to adjust."
+        statusText = "Undid the last change. Tell AI what to adjust."
         NotificationCenter.default.post(name: .aicadFocusChat, object: nil)
     }
 
@@ -447,7 +447,7 @@ extension CADStore {
     @discardableResult
     func placeProposedPin(_ action: AIcadAction) -> PinPoint? {
         guard let pin = resolvedProposedPin(for: action) else {
-            statusText = "Grok did not provide valid coordinates for a laser dot."
+            statusText = "AI did not provide valid coordinates for a laser dot."
             return nil
         }
         pendingPin = pin
@@ -461,7 +461,7 @@ extension CADStore {
         laserColor = pin.color
         grokReviewPinID = pin.id
         pinPrompt = AIcadAction.cleaned(action.prompt)
-            ?? "Grok placed a \(pin.color) laser dot (\(pin.label)) — drag to adjust or click Done ✓"
+            ?? "AI placed a \(pin.color) laser dot (\(pin.label)) — drag to adjust or click Done ✓"
         statusText = "Pending \(pin.displayName) at \(pin.coordinateText) — drag or click to move it, then click Done ✓ (Return)"
         if pin.floating {
             statusText = "Pending \(pin.displayName) in open space at \(pin.coordinateText) — drag or use arrow keys to adjust, then click Done ✓ (Return)"

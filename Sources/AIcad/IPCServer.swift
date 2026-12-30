@@ -285,6 +285,8 @@ enum IPCRouter {
             return await featuresEndpoint()
         case ("POST", "/analyze/contact"):
             return await analyzeContactEndpoint(request)
+        case ("POST", "/fit-test"):
+            return await fitTestEndpoint(request)
         case ("GET", "/tabs"):
             return await listTabs()
         case ("POST", "/tabs"):
@@ -354,6 +356,12 @@ enum IPCRouter {
             "activeTabSlug": store.activeTabSlug,
             "activeTabID": store.activeTabID.uuidString,
             "tabCount": store.tabs.count,
+            "fitTest": store.lastFitTestReport.map { [
+                "overallPass": $0.overallPass,
+                "passCount": $0.passCount,
+                "failCount": $0.failCount,
+                "summaryLine": $0.summaryLine
+            ] } as Any,
             "recentProjects": store.recentProjects
         ]
         if let stats = store.stats {
@@ -743,6 +751,32 @@ enum IPCRouter {
         return SIMD3(nums[0], nums[1], nums[2])
     }
 
+    private static func fitTestEndpoint(_ request: IPCRequest) async -> IPCResponse {
+        guard let store = await MainActor.run(body: { CADStore.shared }) else {
+            return .error("AIcad store is not ready", status: 503)
+        }
+        let body = (try? JSONSerialization.jsonObject(with: request.body) as? [String: Any]) ?? [:]
+        let assembly = body["assembly"] as? String
+        let plate = body["plate"] as? String
+        let partA = body["partA"] as? String
+        let partB = body["partB"] as? String
+        let report: FitTestReport? = await MainActor.run {
+            Task {
+                await store.runFitTest(
+                    assemblyTabName: assembly,
+                    plateTabName: plate,
+                    partATabName: partA,
+                    partBTabName: partB,
+                    appendChatSummary: false
+                )
+            }
+        }.value
+        guard let report else {
+            return .error("No Assembly tab combining an adapter plate and 2 parts was found (or meshes failed to render).", status: 400)
+        }
+        return .json(report.jsonObject())
+    }
+
     private static func analyzeContactEndpoint(_ request: IPCRequest) async -> IPCResponse {
         let body = jsonBody(request) ?? [:]
         guard let store = await MainActor.run(body: { store() }) else { return .error("AIcad store is not ready", status: 500) }
@@ -995,7 +1029,7 @@ enum IPCRouter {
             store.messages.append(ChatMessage(role: .user, text: prompt))
             return true
         }
-        guard started else { return .error("AIcad is busy with another Grok request", status: 409) }
+        guard started else { return .error("AIcad is busy with another AI request", status: 409) }
 
         if !wait {
             Task { @MainActor in

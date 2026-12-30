@@ -14,7 +14,7 @@ struct SettingsView: View {
 
     var body: some View {
         Form {
-            Section("Grok API") {
+            Section("AI API") {
                 HStack {
                     if revealKey {
                         TextField("xAI API key", text: $keyDraft)
@@ -27,7 +27,7 @@ struct SettingsView: View {
                 Text(settings.keyStorageNote)
                     .font(.caption)
                     .foregroundStyle(.secondary)
-                Text("If nothing is saved here, AIcad uses XAI_API_KEY, then ~/.ssh/openai.key, then the Grok key in ~/.ssh/openAI.keys.")
+                Text("If nothing is saved here, AIcad uses XAI_API_KEY, then ~/.ssh/openai.key, then the AI key in ~/.ssh/openAI.keys.")
                     .font(.caption)
                     .foregroundStyle(.secondary)
                 HStack {
@@ -60,11 +60,11 @@ struct SettingsView: View {
             }
 
             Section("Visual Self-Review") {
-                Toggle("Let Grok inspect each new 3D render", isOn: Binding(
+                Toggle("Let AI inspect each new 3D render", isOn: Binding(
                     get: { settings.autoVisualReview },
                     set: { settings.saveAutoVisualReview($0) }
                 ))
-                Text("After Grok writes a model and it renders, AIcad sends Grok a snapshot. Grok returns improved code only if it sees something worth changing. This happens at most once per prompt.")
+                Text("After AI writes a model and it renders, AIcad sends AI a snapshot. AI returns improved code only if it sees something worth changing. This happens at most once per prompt.")
                     .font(.caption)
                     .foregroundStyle(.secondary)
             }
@@ -74,7 +74,7 @@ struct SettingsView: View {
                     get: { UserDefaults.standard.object(forKey: SoundNotifier.defaultsKey) == nil ? true : UserDefaults.standard.bool(forKey: SoundNotifier.defaultsKey) },
                     set: { UserDefaults.standard.set($0, forKey: SoundNotifier.defaultsKey) }
                 ))
-                Text("The bell rings when Grok asks a question, asks you to place a pin, or finishes an edit and asks if it looks right.")
+                Text("The bell rings when AI asks a question, asks you to place a pin, or finishes an edit and asks if it looks right.")
                     .font(.caption)
                     .foregroundStyle(.secondary)
             }
