@@ -533,12 +533,25 @@ final class CADStore: ObservableObject {
             let reply = try await task.value
             lastAIReplyText = reply.text
             let allActions = AIcadActionParser.parse(from: reply.text)
-            if let splineAction = allActions.first(where: { $0.action == "find_spline" }), !cancelRequested {
+            let splineActionNames: Set<String> = ["find_spline", "ct_scan", "scan_spline", "analyze_spline", "detect_spline"]
+            if let splineAction = allActions.first(where: { splineActionNames.contains($0.action) }), !cancelRequested {
                 let text = assistantMessage(for: reply.text, appliedCode: false)
                 if !text.isEmpty {
                     appendMessage(ChatMessage(role: .assistant, text: text), to: originTabID)
                 }
                 await handleFindSplineAction(splineAction, originTabID: originTabID)
+                return
+            }
+            if !cancelRequested,
+               allActions.isEmpty,
+               reply.scadCode == nil,
+               mesh != nil,
+               Self.shouldAutoRunSplineScan(userPrompt: lastUserRequestForCurrentTab, assistantReply: reply.text) {
+                let text = assistantMessage(for: reply.text, appliedCode: false)
+                if !text.isEmpty {
+                    appendMessage(ChatMessage(role: .assistant, text: text), to: originTabID)
+                }
+                await handleFindSplineAction(AIcadAction(action: "find_spline"), originTabID: originTabID)
                 return
             }
             let has2DAction = allActions.contains { $0.action == "create_2d_drawing" || $0.action == "export_edm_dxf" }

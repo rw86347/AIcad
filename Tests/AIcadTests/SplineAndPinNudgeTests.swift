@@ -76,6 +76,14 @@ final class SplineAndPinNudgeTests: XCTestCase {
         XCTAssertEqual(action.action, "find_spline")
         XCTAssertEqual(action.tab, "Transmission")
         XCTAssertTrue(action.descriptiveMessage().contains("CT-scanning"))
+        XCTAssertTrue(CADStore.shouldAutoRunSplineScan(
+            userPrompt: "find the center point of the spline from the transmission",
+            assistantReply: "Scanning the transmission for the spline to locate its exact center point (tip)."
+        ))
+        XCTAssertFalse(CADStore.shouldAutoRunSplineScan(
+            userPrompt: "make a coffee mug",
+            assistantReply: "Scanning the options for you."
+        ))
     }
 
     func testFindSplineOnRealFordT5TransmissionSTL() throws {

@@ -92,7 +92,7 @@ enum GrokService {
       ```aicad-action
       {"action":"find_spline"}
       ```
-      (Optional `"tab":"Transmission"` if scanning a specific tab other than the active tab.)
+      (Optional `"tab":"Transmission"` if scanning a specific tab other than the active tab.) IMPORTANT: You MUST emit that fenced `aicad-action` JSON block — writing "Scanning the transmission..." in plain text without the block does nothing.
       AIcad will CT-slice the 3D mesh and immediately return the exact measured `toothCount`, male/female `kind`, major/minor/pitch diameters, engagement depth, `tipCenter: [x, y, z]`, `splineStartCenter`, and `splineEndCenter` in OpenSCAD mm. In your follow-up reply, immediately drop the laser dot with `place_pin` at the exact returned `tipCenter` coordinates (using `"snap_to_surface": false` so the 3D laser crosshair sits dead-center on the tip/center without snapping off-center onto a tooth wall).
     - Use **place_pin** whenever the user asks you (Grok) to place, drop, propose, estimate, or mark a laser dot on the object (for example, "can you place a laser dot on what you think the center of the motor is?"). Place the dot yourself; do not ask the user to click it:
       ```aicad-action

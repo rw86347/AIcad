@@ -2,6 +2,18 @@ import Foundation
 import simd
 
 extension CADStore {
+    /// Safety net: if the user asked to find/locate/mark a spline or shaft tip and AI replied
+    /// in plain text saying it is scanning/locating without emitting the fenced action block,
+    /// trigger find_spline automatically so the user is never left hanging.
+    nonisolated static func shouldAutoRunSplineScan(userPrompt: String, assistantReply: String) -> Bool {
+        let u = userPrompt.lowercased()
+        let a = assistantReply.lowercased()
+        let userWantsSpline = u.contains("spline") || u.contains("shaft tip") || u.contains("shaft center") || u.contains("keyway")
+        guard userWantsSpline else { return false }
+        let aiPromisesScan = a.contains("scan") || a.contains("slic") || a.contains("spline finder") || a.contains("find_spline") || a.contains("locat")
+        return aiPromisesScan
+    }
+
     /// Runs the CT-scan spline / shaft-tip finder strictly off the main actor.
     func analyzeSpline(tabName: String? = nil) async -> SplineDetectionResult? {
         let targetMesh: STLMesh?
