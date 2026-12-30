@@ -243,6 +243,10 @@ enum IPCRouter {
             return await messages()
         case ("POST", "/prompt"):
             return await prompt(request)
+        case ("POST", "/ai/stop"):
+            return await stopAIEndpoint()
+        case ("POST", "/chat/assistant"):
+            return await postAssistantMessageEndpoint(request)
         case ("POST", "/scad"):
             return await scad(request)
         case ("POST", "/clear"):
@@ -1860,6 +1864,34 @@ extension IPCRouter {
             }
             store.selectViewportPart(id: match.id)
             return .json(store.partOpacityReport())
+        }
+    }
+
+    private static func stopAIEndpoint() async -> IPCResponse {
+        return await MainActor.run {
+            guard let store = store() else { return .error("AIcad store is not ready", status: 500) }
+            let wasRunning = store.isSending || store.activeAITask != nil || store.grokTask != nil
+            store.stopAI(appendNote: wasRunning)
+            var obj = statusObject(store)
+            obj["stopped"] = wasRunning
+            return .json(obj)
+        }
+    }
+
+    private static func postAssistantMessageEndpoint(_ request: IPCRequest) async -> IPCResponse {
+        guard let body = jsonBody(request),
+              let text = body["text"] as? String,
+              !text.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty else {
+            return .error("Body must be JSON with non-empty text", status: 400)
+        }
+        let sender = body["sender"] as? String
+        let tab = body["tab"] as? String
+        return await MainActor.run {
+            guard let store = store() else { return .error("AIcad store is not ready", status: 500) }
+            store.appendExternalAssistantMessage(text: text, sender: sender, tabName: tab)
+            var obj = statusObject(store)
+            obj["posted"] = true
+            return .json(obj)
         }
     }
 }

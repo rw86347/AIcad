@@ -198,17 +198,38 @@ struct ChatPaneView: View {
                 )
 
 
-            HStack {
-                Text("↩ to send · ⇧↩ newline")
+            HStack(spacing: 8) {
+                Text(store.isSending ? "↩ interrupt & send · ⇧↩ newline" : "↩ to send · ⇧↩ newline")
                     .font(.caption)
                     .foregroundStyle(.secondary)
-                Spacer()
-                Button("Send") {
+                    .lineLimit(1)
+                Spacer(minLength: 4)
+                Button {
+                    store.coordinateWithGrokBot()
+                } label: {
+                    Label("Coordinate with Grok Bot", systemImage: "person.2.wave.2")
+                }
+                .controlSize(.small)
+                .buttonStyle(.bordered)
+                .disabled(store.isCoordinatingWithGrokBot)
+                .help("Send the current model, active tab, pins, and prompt to Grok Bot so internal AI and Grok Bot work as a team")
+                if store.isSending {
+                    Button {
+                        store.stopAI()
+                    } label: {
+                        Label("Stop", systemImage: "stop.fill")
+                    }
+                    .tint(.red)
+                    .buttonStyle(.borderedProminent)
+                    .controlSize(.regular)
+                    .help("Stop the active AI run immediately")
+                }
+                Button(store.isSending ? "Interrupt & Send" : "Send") {
                     store.sendDraft()
                 }
                 .keyboardShortcut(.return, modifiers: .command)
                 .buttonStyle(.borderedProminent)
-                .disabled(store.isSending || store.draft.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty)
+                .disabled(store.draft.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty)
             }
             .frame(minHeight: 26)
             .fixedSize(horizontal: false, vertical: true)

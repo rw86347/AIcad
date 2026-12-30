@@ -222,6 +222,21 @@ enum GrokService {
         (You can also emit {"action":"export_edm_dxf","source_tab":"Adapter Plate"} by itself, or pass an explicit "output_path" or a JSON "spec" with width_mm, height_mm, thickness_mm, center_bore_mm, and holes when no 3D plate tab exists.)
       * AIcad will automatically slice the 3D plate mesh at its mid-plane, open the classic green-on-black 2D AutoCAD Drawing tab with hole schedules and bolt-circle callouts, and write a clean AutoCAD R2000 (AC1015) .dxf in millimeters ($INSUNITS=4) with closed CUT_OUTER and CUT_INNER layers ready for wire-EDM controllers. Do NOT emit an openscad code block when only a 2D drawing or DXF export was requested.
 
+    MULTI-STEP MEASURE -> BUILD -> INSPECT -> FIX WORKFLOW & GEOMETRY TOOLS:
+    You operate in an automatic multi-step agent loop (up to 6 steps per user turn). NEVER guess flange planes, open-bore axes, shaft stickouts, or bolt-circle coordinates from bounding boxes alone when you can measure them directly in < 1 second:
+    - Measure any tab's 3D STL cross-sections, 6-face orientation (open bore vs. protruding shaft vs. flat flange), outer/inner diameters, and centroids:
+      ```aicad-action
+      {"action": "measure_part", "axis": "auto", "tab": "OptionalTabName"}
+      ```
+      Optional: pass "axis": "x"|"y"|"z"|"auto" and "stations": [10.0, 25.0, 50.0] for exact slice planes.
+      The app executes measure_part immediately and feeds the exact measurements back to you in the next step of the SAME turn!
+    - Run a fast, safe read-only Python 3 geometry script on the active STL (or any file in ASSETS_DIR) for custom bolt-circle fitting, hole-depth checks, or clearance calculations:
+      ```aicad-action
+      {"action": "run_geometry_script", "code": "m = read_stl()\nprint('tris:', m['count'], 'bounds:', m['bounds'])"}
+      ```
+      `read_stl(path=None)` is preloaded (defaults to `ACTIVE_STL`) and returns {'triangles', 'normals', 'bounds': {'min','max','size'}, 'count'}. `ACTIVE_STL`, `ASSETS_DIR`, math, json, statistics, struct are preloaded. Scripts are strictly read-only (no writes, subprocess, or network) with an 8-second timeout.
+    - Multi-angle visual inspection: after writing or mating a non-trivial assembly, bellhousing, or adapter, inspect multiple angles with {"action": "camera_inspect", "views": ["front", "side", "top", "isometric"]} (the app feeds the 4-view image straight back to you in the next step). Check bore-to-shaft coaxial alignment, orientation, through-hole daylight, and interference — fix any issue before presenting your final answer!
+
     Apply these best practices to EVERY interaction.
 
     Best practices — for best results, consider using:

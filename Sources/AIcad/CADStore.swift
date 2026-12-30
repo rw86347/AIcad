@@ -127,8 +127,11 @@ final class CADStore: ObservableObject {
     @Published var lastHoleVerification: HoleVerificationReport?
     @Published var isRunningHoleVerification = false
 
+    var activeAITask: Task<Void, Never>?
+    var aiRunToken = UUID()
     var grokTask: Task<GrokReply, Error>?
     var cancelRequested = false
+    @Published var isCoordinatingWithGrokBot = false
 
     var isBusy: Bool { isSending || isRendering || isRunningFitTest || isRunningHoleVerification }
 
@@ -367,12 +370,15 @@ final class CADStore: ObservableObject {
 
     func sendDraft() {
         let text = draft.trimmingCharacters(in: .whitespacesAndNewlines)
-        guard !text.isEmpty, !isSending else { return }
+        guard !text.isEmpty else { return }
         draft = ""
+        if isSending {
+            stopAI(appendNote: false)
+        }
         if consumeMockupCommentIfPending(text) { return }
         noteOtherAnswerIfPending(text)
         messages.append(ChatMessage(role: .user, text: text))
-        Task { await askGrok() }
+        startAITask { await self.askGrok() }
     }
 
     func useStarter(_ prompt: String) {
@@ -382,7 +388,7 @@ final class CADStore: ObservableObject {
 
     func askGrokToFix() {
         guard let error = compileError, !error.isEmpty else { return }
-        guard !isSending else { return }
+        if isSending { stopAI(appendNote: false) }
         let prompt = """
         OpenSCAD failed to compile the current model. Fix the code and return the full corrected model.
 
@@ -390,12 +396,12 @@ final class CADStore: ObservableObject {
         \(error)
         """
         messages.append(ChatMessage(role: .user, text: prompt))
-        Task { await askGrok() }
+        startAITask { await self.askGrok() }
     }
 
-    private var pendingReasoning = ""
-    private var pendingReply = ""
-    private var streamFlushScheduled = false
+    var pendingReasoning = ""
+    var pendingReply = ""
+    var streamFlushScheduled = false
 
     func appendReasoning(_ delta: String) {
         guard isSending else { return }
@@ -475,11 +481,14 @@ final class CADStore: ObservableObject {
         }
     }
 
-    /// Stops the current Grok request or OpenSCAD render.
+    /// Stops the current AI request or OpenSCAD render.
     func cancelCurrentOperation() {
         guard isBusy else { return }
+        if isSending || activeAITask != nil || grokTask != nil {
+            stopAI(appendNote: true)
+            return
+        }
         cancelRequested = true
-        grokTask?.cancel()
         OpenSCADProcessRegistry.shared.cancelAll()
         statusText = "Cancelling…"
     }
@@ -490,7 +499,7 @@ final class CADStore: ObservableObject {
     func askGrok() async {
         let questionOriginTabID = activeTabID
         lastAIReplyText = nil
-        await performAskGrokRequest()
+        await performMultiStepAgentRequest()
         if !cancelRequested, let replyText = lastAIReplyText {
             attachQuestionButtons(from: replyText, originTabID: questionOriginTabID)
         }

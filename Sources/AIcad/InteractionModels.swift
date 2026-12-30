@@ -288,6 +288,21 @@ struct AIcadAction: Equatable {
     var allowOther: Bool? = nil
     /// create_tab / create_mockup temporary mockup flag.
     var isMockup: Bool? = nil
+    /// measure_part fields.
+    var axis: String? = nil
+    var stations: [Double]? = nil
+    /// run_geometry_script Python source code.
+    var code: String? = nil
+
+    /// True when this action gathers geometry/visual measurements inside the multi-step AI agent loop.
+    var isInspectionToolAction: Bool {
+        switch action {
+        case "measure_part", "run_geometry_script", "geometry_script", "python_inspect", "camera_inspect":
+            return true
+        default:
+            return false
+        }
+    }
 
     var drawingSpec: [String: Any]? {
         guard let raw = drawingSpecJSON, let data = raw.data(using: .utf8),
@@ -599,6 +614,12 @@ enum AIcadActionParser {
             parsed.options = AIcadAction.stringList(json["options"] ?? json["choices"])
             parsed.allowOther = AIcadAction.boolValue(json["allowOther"] ?? json["allow_other"])
             parsed.isMockup = AIcadAction.boolValue(json["isMockup"] ?? json["is_mockup"] ?? json["mockup"])
+            parsed.axis = AIcadAction.cleaned(json["axis"] as? String)
+            parsed.stations = AIcadAction.numbers(json["stations"])
+            if let pyCode = (json["code"] as? String) ?? (json["script"] as? String) ?? (json["python"] as? String) {
+                let trimmed = pyCode.trimmingCharacters(in: .whitespacesAndNewlines)
+                if !trimmed.isEmpty { parsed.code = trimmed }
+            }
             if parsed.action == "create_mockup" {
                 parsed.isMockup = true
                 if parsed.name == nil { parsed.name = AIcadAction.cleaned(parsed.tab) ?? "Mockup" }

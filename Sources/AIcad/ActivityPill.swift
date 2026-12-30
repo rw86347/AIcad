@@ -34,9 +34,13 @@ struct ActivityPill: View {
                 Text(aicadElapsedText(since: store.activityStartDate, now: store.activityClock))
                     .font(.caption.monospacedDigit().weight(.semibold))
             }
-            Button("Cancel") {
+            Button {
                 store.cancelCurrentOperation()
+            } label: {
+                Label("Stop", systemImage: "stop.fill")
             }
+            .tint(.red)
+            .buttonStyle(.borderedProminent)
             .controlSize(compact ? .small : .regular)
             .help("Stop the current AI request or render")
         }
