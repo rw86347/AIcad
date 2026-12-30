@@ -48,9 +48,14 @@ extension AIcadSCNView {
         overlayKeyMonitor = NSEvent.addLocalMonitorForEvents(matching: .keyDown) { [weak self] event in
             guard let self else { return event }
             if self.store?.pendingPin != nil, self.store?.isPinModeActive == true {
-                return self.handlePendingPinKey(event)
+                let result = self.handlePendingPinKey(event)
+                if result == nil { return nil }
+                // Laser dot did not use this key: allow mode/axis letters for a selected part, never arrows.
+                return self.handlePartTransformKey(event)
             }
-            return self.handleOverlayKey(event)
+            let overlayResult = self.handleOverlayKey(event)
+            if overlayResult == nil { return nil }
+            return self.handlePartTransformKey(event)
         }
     }
 

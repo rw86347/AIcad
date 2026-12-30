@@ -13,7 +13,7 @@ struct PartOpacityHUD: View {
                 HStack(spacing: 6) {
                     Image(systemName: "circle.lefthalf.filled")
                         .foregroundStyle(.cyan)
-                    Text("Part Appearance")
+                    Text("Selected Part")
                         .font(.caption.weight(.semibold))
                         .foregroundStyle(.secondary)
                     Spacer(minLength: 8)
@@ -142,9 +142,12 @@ struct PartOpacityHUD: View {
                     .help("Choose any color for this part")
                     Spacer(minLength: 0)
                 }
+
+                PartTransformControls()
+                    .environmentObject(store)
             }
             .padding(10)
-            .frame(width: 300)
+            .frame(width: 320)
             .background(.regularMaterial, in: RoundedRectangle(cornerRadius: 10))
             .overlay(RoundedRectangle(cornerRadius: 10).stroke(Color.cyan.opacity(0.55), lineWidth: 1))
             .shadow(radius: 6, y: 2)

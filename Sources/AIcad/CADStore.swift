@@ -21,6 +21,13 @@ final class CADStore: ObservableObject {
     @Published var partOpacityRevision = 0
     /// Custom per-part colors chosen in the Part Appearance HUD, keyed by ViewportPart.id (RGB 0...1).
     @Published var partCustomColors: [String: [Double]] = [:]
+    /// Pending live GPU move/rotate/resize per viewport part id (cleared once applied to code).
+    @Published var partTransforms: [String: PartTransformOverride] = [:]
+    @Published var partTransformMode: PartTransformMode = .slide
+    @Published var partTransformAxis: PartAxis = .free
+    @Published var partTransformRevision = 0
+    /// Parts hidden with the side Parts list eye toggle (kept across laser-dot placement mode).
+    @Published var hiddenPartIDs: Set<String> = []
     @Published var geometryRevision = 0
     @Published var wireframe = false
     @Published var cameraResetToken = 0

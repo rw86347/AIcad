@@ -115,6 +115,9 @@ extension CADStore {
         partOpacities.removeAll()
         partCustomColors.removeAll()
         selectedPartID = nil
+        hiddenPartIDs.removeAll()
+        partTransforms.removeAll()
+        partTransformRevision += 1
         partOpacityRevision += 1
     }
 

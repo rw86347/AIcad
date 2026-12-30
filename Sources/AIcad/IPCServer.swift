@@ -321,6 +321,10 @@ enum IPCRouter {
             return await partsOpacityReset(request)
         case ("POST", "/parts/select"):
             return await partsSelect(request)
+        case ("POST", "/part/transform"):
+            return await partTransformEndpoint(request)
+        case ("GET", "/part/transform"):
+            return await partTransformGet()
         case ("POST", "/code/panel"), ("GET", "/code/panel"):
             return await codePanelEndpoint(request)
         case ("GET", "/tabs"):
@@ -383,6 +387,8 @@ enum IPCRouter {
             "pendingPin": store.pendingPin.map(pinObject) ?? NSNull(),
             "pinAxisLock": store.pinAxisLock.rawValue,
             "overlay": store.overlay.map(overlayObject) ?? NSNull(),
+            "partTransform": store.partTransformReport(),
+            "hiddenParts": store.viewportParts.filter { store.isPartHidden($0.id) }.map(\.name),
             "moveOverlayMode": store.moveOverlayMode,
             "awaitingConfirmation": store.awaitingConfirmation,
             "pins": store.pins.map(pinObject),
@@ -1342,7 +1348,7 @@ enum IPCRouter {
         }
     }
 
-    private static func jsonBody(_ request: IPCRequest) -> [String: Any]? {
+    static func jsonBody(_ request: IPCRequest) -> [String: Any]? {
         guard !request.body.isEmpty else { return [:] }
         return (try? JSONSerialization.jsonObject(with: request.body)) as? [String: Any]
     }

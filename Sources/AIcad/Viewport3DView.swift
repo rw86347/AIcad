@@ -55,6 +55,12 @@ struct Viewport3DView: View {
                 .padding(.trailing, 16)
                 .frame(maxWidth: .infinity, maxHeight: .infinity, alignment: .bottomLeading)
 
+            PartsVisibilityPanel()
+                .environmentObject(store)
+                .padding(.trailing, 12)
+                .padding(.top, 12)
+                .frame(maxWidth: .infinity, maxHeight: .infinity, alignment: .trailing)
+
             VStack(spacing: 8) {
                 if let overlay = store.overlay {
                     OverlayPlacementBar(overlay: overlay)
@@ -274,6 +280,7 @@ struct SceneKitContainer: NSViewRepresentable {
             coordinator.geometryRevision = store.geometryRevision
             coordinator.show(mesh: store.mesh)
             coordinator.applyPartAppearance(store: store)
+            coordinator.applyPartTransforms(store: store)
             coordinator.pinRevision = -1
         }
         if coordinator.wireframe != store.wireframe {
@@ -304,6 +311,11 @@ struct SceneKitContainer: NSViewRepresentable {
             coordinator.partOpacityRevision = store.partOpacityRevision
             coordinator.partSelectionID = store.selectedPartID
             coordinator.applyPartAppearance(store: store)
+        }
+        if coordinator.partTransformRevision != store.partTransformRevision || coordinator.partTransformGeometry != store.geometryRevision {
+            coordinator.partTransformRevision = store.partTransformRevision
+            coordinator.partTransformGeometry = store.geometryRevision
+            coordinator.applyPartTransforms(store: store)
         }
         if coordinator.cameraResetToken != store.cameraResetToken {
             coordinator.cameraResetToken = store.cameraResetToken
@@ -448,6 +460,50 @@ struct SceneKitContainer: NSViewRepresentable {
         var partOpacityRevision = -1
         var partSelectionID: String?
 
+        var partTransformRevision = -1
+        var partTransformGeometry = -1
+
+        /// Applies pending per-part move/rotate/resize directly to SceneKit nodes (instant, no OpenSCAD render).
+        @MainActor
+        func applyPartTransforms(store: CADStore) {
+            SCNTransaction.begin()
+            SCNTransaction.animationDuration = 0
+            SCNTransaction.disableActions = true
+            for child in modelNode.childNodes {
+                var id: String?
+                if let name = child.name, name.hasPrefix("part:"),
+                   let index = Int(name.dropFirst(5).prefix(while: { $0.isNumber })) {
+                    id = "part:\(index)"
+                } else if child.name == "model", mesh_isSinglePart() {
+                    id = "model"
+                }
+                guard let id else { continue }
+                if let d = store.partDeltaMatrix(for: id) {
+                    // Geometry coords = OpenSCAD + O, O = (-cx, -cy, -minZ): conjugate the delta by that shift.
+                    let pl = store.placement
+                    let shift = Affine4.translation(-pl.cx, -pl.cy, -pl.minZ)
+                    let unshift = Affine4.translation(pl.cx, pl.cy, pl.minZ)
+                    child.simdTransform = (shift * d * unshift).simd
+                } else {
+                    child.simdTransform = matrix_identity_float4x4
+                }
+            }
+            for child in overlayNode.childNodes where child.name == "overlay" {
+                guard let overlay = store.overlay, let overlayMesh = store.overlayMeshSource else { continue }
+                let base = OverlayGeometry.sceneTransform(overlay: overlay, overlayMesh: overlayMesh, activePlacement: store.placement)
+                child.transform = base
+                if let d = store.partDeltaMatrix(for: "overlay") {
+                    let pl = store.placement
+                    let shift = Affine4.translation(-pl.cx, -pl.cy, -pl.minZ)
+                    let unshift = Affine4.translation(pl.cx, pl.cy, pl.minZ)
+                    let g = (shift * d * unshift).simd
+                    child.simdTransform = simd_mul(g, child.simdTransform)
+                }
+            }
+            SCNTransaction.commit()
+            view?.setNeedsDisplay(view?.bounds ?? .zero)
+        }
+
         /// Applies per-part opacity, depth-buffer behavior, and the selection highlight.
         @MainActor
         func applyPartAppearance(store: CADStore) {
@@ -483,12 +539,16 @@ struct SceneKitContainer: NSViewRepresentable {
                 if let name = child.name, name.hasPrefix("part:"),
                    let index = Int(name.dropFirst(5).prefix(while: { $0.isNumber })) {
                     apply(child, id: "part:\(index)")
+                    // Hidden parts disappear visually and from hit-testing (ignoreHiddenNodes).
+                    child.isHidden = store.isPartHidden("part:\(index)")
                 } else if child.name == "model", mesh_isSinglePart() {
                     apply(child, id: "model")
+                    child.isHidden = store.isPartHidden("model")
                 }
             }
             for child in overlayNode.childNodes where child.name == "overlay" {
                 apply(child, id: "overlay")
+                child.isHidden = store.isPartHidden("overlay")
             }
             _ = parts
             view?.setNeedsDisplay(view?.bounds ?? .zero)

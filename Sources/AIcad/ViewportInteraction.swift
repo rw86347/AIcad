@@ -18,8 +18,16 @@ extension AIcadSCNView {
             .ignoreHiddenNodes: true
         ])
         guard let hit = hits.first(where: { AIcadSCNView.isModelNode($0.node) }) else { return nil }
-        let local = hit.localCoordinates
-        let normal = hit.localNormal
+        var local = hit.localCoordinates
+        var normal = hit.localNormal
+        // A part moved/rotated/resized live on the GPU: map the hit back through the node's transform
+        // so the laser dot lands where the part is actually drawn.
+        if let parent = hit.node.parent, !simd_equal(hit.node.simdTransform, matrix_identity_float4x4) {
+            let lp = parent.convertPosition(local, from: hit.node)
+            let ln = parent.convertVector(normal, from: hit.node)
+            local = lp
+            normal = ln
+        }
         let p = ModelCoordinates.openSCADPoint(
             fromGeometryLocal: SIMD3(Double(local.x), Double(local.y), Double(local.z)),
             placement: store.placement
