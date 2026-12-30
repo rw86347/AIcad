@@ -57,7 +57,113 @@ enum LaserColor {
 
 enum LaserDotRenderer {
     /// Builds a glowing dot projected onto the surface and oriented along its normal.
+    static func crosshairLength(modelRadius: Float) -> Float {
+        min(12, max(8, modelRadius * 0.2))
+    }
+
+    /// Builds a 3D reticle for a laser dot in open space, such as a hollow bore.
+    private static func makeFloatingNode(for pin: PinPoint, placement: ModelCoordinates.Placement, modelRadius: Float) -> SCNNode {
+        let group = SCNNode()
+        group.name = "laser"
+        let local = ModelCoordinates.geometryLocal(fromOpenSCAD: SIMD3(pin.x, pin.y, pin.z), placement: placement)
+        group.position = SCNVector3(local.x, local.y, local.z)
+
+        let color = LaserColor.nsColor(pin.color)
+        let base = LaserColor.rgb(pin.color)
+        let hot = NSColor(
+            srgbRed: base.x + (1 - base.x) * 0.55,
+            green: base.y + (1 - base.y) * 0.55,
+            blue: base.z + (1 - base.z) * 0.55,
+            alpha: 1
+        )
+
+        func makeMaterial(_ c: NSColor, alpha: CGFloat = 1, xray: Bool = false) -> SCNMaterial {
+            let m = SCNMaterial()
+            m.lightingModel = .constant
+            m.diffuse.contents = c.withAlphaComponent(alpha)
+            m.emission.contents = c.withAlphaComponent(alpha)
+            m.isDoubleSided = true
+            m.writesToDepthBuffer = false
+            m.readsFromDepthBuffer = !xray
+            m.blendMode = .alpha
+            return m
+        }
+
+        let reticle = SCNNode()
+        reticle.name = "laser-floating-reticle"
+        group.addChildNode(reticle)
+        let length = CGFloat(crosshairLength(modelRadius: modelRadius))
+        let coreRadius = CGFloat(max(0.55, min(1.6, modelRadius * 0.018)))
+        let barRadius = max(0.08, coreRadius * 0.16)
+
+        func add(_ geometry: SCNGeometry, name: String, color c: NSColor, alpha: CGFloat = 1,
+                 to parent: SCNNode, rotation: SCNVector3 = SCNVector3(0, 0, 0),
+                 order: Int = 30, ghost: Bool = true) {
+            geometry.materials = [makeMaterial(c, alpha: alpha)]
+            let node = SCNNode(geometry: geometry)
+            node.name = name
+            node.eulerAngles = rotation
+            node.renderingOrder = order
+            node.castsShadow = false
+            parent.addChildNode(node)
+
+            // A faint copy keeps the center visible even when a wall hides the bore.
+            if ghost, let copy = geometry.copy() as? SCNGeometry {
+                copy.materials = [makeMaterial(c, alpha: alpha * 0.28, xray: true)]
+                let hidden = SCNNode(geometry: copy)
+                hidden.name = name + "-xray"
+                hidden.eulerAngles = rotation
+                hidden.renderingOrder = order + 5
+                hidden.castsShadow = false
+                parent.addChildNode(hidden)
+            }
+        }
+
+        let core = SCNSphere(radius: coreRadius)
+        core.segmentCount = 24
+        add(core, name: "laser-core", color: hot, to: reticle, order: 34)
+
+        let halo = SCNSphere(radius: coreRadius * 2.3)
+        halo.segmentCount = 24
+        add(halo, name: "laser-halo", color: color, alpha: 0.22, to: reticle, order: 32, ghost: false)
+
+        let axes: [(String, SCNVector3)] = [
+            ("x", SCNVector3(0, 0, CGFloat.pi / 2)),
+            ("y", SCNVector3(0, 0, 0)),
+            ("z", SCNVector3(CGFloat.pi / 2, 0, 0))
+        ]
+        for (axis, rotation) in axes {
+            let bar = SCNCylinder(radius: barRadius, height: length * 2)
+            bar.radialSegmentCount = 12
+            add(bar, name: "laser-crosshair-" + axis, color: color, alpha: 0.95, to: reticle, rotation: rotation, order: 31)
+        }
+
+        let ringAnchor = SCNNode()
+        ringAnchor.name = "laser-target-ring"
+        ringAnchor.constraints = [SCNBillboardConstraint()]
+        reticle.addChildNode(ringAnchor)
+        let ring = SCNTorus(ringRadius: length * 0.62, pipeRadius: barRadius * 0.85)
+        ring.ringSegmentCount = 64
+        ring.pipeSegmentCount = 8
+        add(ring, name: "laser-ring", color: color, alpha: 0.55, to: ringAnchor,
+            rotation: SCNVector3(CGFloat.pi / 2, 0, 0), order: 30)
+
+        if let label = makeLabel(pin.label, color: pin.color, height: coreRadius * 2.1) {
+            let anchor = SCNNode()
+            anchor.name = "laser-label"
+            anchor.position = SCNVector3(0, 0, length * 0.65)
+            anchor.constraints = [SCNBillboardConstraint()]
+            anchor.addChildNode(label)
+            group.addChildNode(anchor)
+        }
+        return group
+    }
+
+    /// Builds a glowing dot projected onto the surface and oriented along its normal.
     static func makeNode(for pin: PinPoint, placement: ModelCoordinates.Placement, modelRadius: Float, mesh: STLMesh?) -> SCNNode {
+        if pin.floating {
+            return makeFloatingNode(for: pin, placement: placement, modelRadius: modelRadius)
+        }
         let local = ModelCoordinates.geometryLocal(fromOpenSCAD: SIMD3(pin.x, pin.y, pin.z), placement: placement)
         var normal = SIMD3<Float>(Float(pin.normalX), Float(pin.normalY), Float(pin.normalZ))
         let length = simd_length(normal)

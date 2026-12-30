@@ -262,7 +262,7 @@ enum IPCRouter {
         case ("POST", "/pin/confirm"):
             return await pinConfirm(request)
         case ("POST", "/pin/cancel"):
-            return await pinCancelPending()
+            return await pinCancelPending(request)
         case ("POST", "/overlay"):
             return await overlaySet(request)
         case ("POST", "/overlay/nudge"):
@@ -372,7 +372,8 @@ enum IPCRouter {
             "label": pin.label,
             "x": pin.x, "y": pin.y, "z": pin.z,
             "normalX": pin.normalX, "normalY": pin.normalY, "normalZ": pin.normalZ,
-            "color": pin.color
+            "color": pin.color,
+            "floating": pin.floating
         ]
     }
 
@@ -438,6 +439,20 @@ enum IPCRouter {
         let nz = number(body["normalZ"]) ?? 1
         let send = (body["sendToGrok"] as? Bool) ?? false
         let pending = (body["pending"] as? Bool) ?? false
+        var snapToSurface = false
+        var snapSpecified = false
+        if let raw = body["snapToSurface"], !(raw is NSNull) {
+            guard AIcadAction.isBoolean(raw), let value = raw as? NSNumber else {
+                return .error("snapToSurface must be a boolean", status: 400)
+            }
+            snapToSurface = value.boolValue
+            snapSpecified = true
+        }
+        if snapSpecified {
+            guard [x, y, z].allSatisfy({ $0.isFinite && Float($0).isFinite }) else {
+                return .error("x, y, z must be finite coordinates", status: 400)
+            }
+        }
         var color: String? = nil
         if let raw = body["color"], !(raw is NSNull) {
             guard let value = raw as? String, LaserColor.isSupported(value) else {
@@ -449,22 +464,54 @@ enum IPCRouter {
             return .error("AIcad store is not ready", status: 500)
         }
         let pinColor = color
+        var surfacePoint: (point: STLVector, normal: STLVector)? = nil
+        if snapToSurface {
+            surfacePoint = await MainActor.run {
+                store.mesh?.nearestSurfacePoint(to: STLVector(x: Float(x), y: Float(y), z: Float(z)))
+            }
+            if surfacePoint == nil {
+                return .error("Cannot snap the laser dot because the current tab has no rendered surface", status: 409)
+            }
+        }
+        let finalX = surfacePoint.map { Double($0.point.x) } ?? x
+        let finalY = surfacePoint.map { Double($0.point.y) } ?? y
+        let finalZ = surfacePoint.map { Double($0.point.z) } ?? z
+        let finalNX = surfacePoint.map { Double($0.normal.x) } ?? nx
+        let finalNY = surfacePoint.map { Double($0.normal.y) } ?? ny
+        let finalNZ = surfacePoint.map { Double($0.normal.z) } ?? nz
+        let didSnap = snapToSurface
+        let explicitFloat = snapSpecified && !snapToSurface
+        let floating = await MainActor.run { () -> Bool in
+            if didSnap { return false }
+            if explicitFloat { return true }
+            guard let mesh = store.mesh,
+                  [x, y, z].allSatisfy({ $0.isFinite && Float($0).isFinite }),
+                  let hit = mesh.nearestSurfacePoint(to: STLVector(x: Float(x), y: Float(y), z: Float(z))) else { return false }
+            let dx = Double(hit.point.x) - x
+            let dy = Double(hit.point.y) - y
+            let dz = Double(hit.point.z) - z
+            return (dx * dx + dy * dy + dz * dz).squareRoot() > 0.5
+        }
         if pending {
             // Place a live pending dot without committing it, like a mouse click in laser dot mode.
             return await MainActor.run {
                 if let pinColor { store.laserColor = pinColor }
                 if store.pendingPin == nil, let label, !label.isEmpty { store.pendingPinLabel = label }
                 if !store.isPinModeActive { store.pinPlacementMode = true }
-                store.setPendingPin(openSCAD: SIMD3(x, y, z), normal: SIMD3(nx, ny, nz), label: label, color: pinColor)
+                store.setPendingPin(openSCAD: SIMD3(finalX, finalY, finalZ), normal: SIMD3(finalNX, finalNY, finalNZ), label: label, color: pinColor)
+                store.pendingPin?.floating = floating
+                if floating { store.moveOverlayMode = false }
                 var obj = statusObject(store)
                 obj["pending"] = true
+                if didSnap { obj["snappedToSurface"] = true }
                 return .json(obj)
             }
         }
-        let placed = await store.placePin(label: label, x: x, y: y, z: z, normalX: nx, normalY: ny, normalZ: nz, sendToGrok: send, color: color)
+        let placed = await store.placePin(label: label, x: finalX, y: finalY, z: finalZ, normalX: finalNX, normalY: finalNY, normalZ: finalNZ, sendToGrok: send, color: color, floating: floating)
         return await MainActor.run {
             var obj = statusObject(store)
             obj["pin"] = pinObject(placed)
+            if didSnap { obj["snappedToSurface"] = true }
             return .json(obj)
         }
     }
@@ -504,10 +551,16 @@ enum IPCRouter {
         return await MainActor.run { .json(statusObject(store)) }
     }
 
-    private static func pinCancelPending() async -> IPCResponse {
-        await MainActor.run {
+    private static func pinCancelPending(_ request: IPCRequest) async -> IPCResponse {
+        let exitMode = (jsonBody(request)?["exitMode"] as? Bool) ?? false
+        return await MainActor.run {
             guard let store = store() else { return .error("AIcad store is not ready", status: 500) }
-            store.discardPendingPin()
+            if exitMode {
+                store.cancelPinMode()
+                store.statusText = "Laser dot placement cancelled"
+            } else {
+                store.discardPendingPin()
+            }
             return .json(statusObject(store))
         }
     }

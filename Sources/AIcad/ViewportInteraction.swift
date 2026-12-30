@@ -122,3 +122,95 @@ extension AIcadSCNView {
         return max(10, simd_length(SIMD3(Double(c.x) - p.x, Double(c.y) - p.y, Double(c.z) - p.z)))
     }
 }
+
+
+enum FloatingPinGeometry {
+    static func intersection(origin: SIMD3<Double>, direction: SIMD3<Double>, planePoint: SIMD3<Double>, planeNormal: SIMD3<Double>) -> SIMD3<Double>? {
+        let denominator = simd_dot(direction, planeNormal)
+        guard abs(denominator) > 1e-9 else { return nil }
+        let t = simd_dot(planePoint - origin, planeNormal) / denominator
+        guard t.isFinite, t >= 0 else { return nil }
+        return origin + direction * t
+    }
+}
+
+extension AIcadSCNView {
+    func openSCADRay(at point: NSPoint, store: CADStore) -> (origin: SIMD3<Double>, direction: SIMD3<Double>) {
+        let r = ray(at: point)
+        return (
+            ModelCoordinates.openSCADPoint(fromSceneWorld: r.origin, placement: store.placement),
+            ModelCoordinates.geometryLocal(fromSceneWorld: r.direction)
+        )
+    }
+
+    /// Allows grabbing the reticle or clicking through the open space of a bore.
+    /// Dragging outside the model and reticle still orbits the camera.
+    func shouldGrabFloatingPin(at point: NSPoint, pin: PinPoint, store: CADStore) -> Bool {
+        let origin = SIMD3<Double>(pin.x, pin.y, pin.z)
+        let center = viewPoint(forOpenSCAD: origin, store: store)
+        var radius: Float = 40
+        if let mesh = store.mesh {
+            let b = mesh.bounds
+            radius = max(10, sqrt(b.sizeX * b.sizeX + b.sizeY * b.sizeY + b.sizeZ * b.sizeZ) / 2)
+        }
+        let length = Double(LaserDotRenderer.crosshairLength(modelRadius: radius))
+        var screenRadius: CGFloat = 45
+        for axis in [SIMD3<Double>(1, 0, 0), SIMD3<Double>(0, 1, 0), SIMD3<Double>(0, 0, 1)] {
+            let end = viewPoint(forOpenSCAD: origin + axis * length, store: store)
+            let d = hypot(end.x - center.x, end.y - center.y)
+            if d.isFinite { screenRadius = max(screenRadius, d * 1.2) }
+        }
+        if hypot(point.x - center.x, point.y - center.y) <= screenRadius { return true }
+        if modelHit(at: point, store: store) != nil { return true }
+        if let mesh = store.mesh {
+            let b = mesh.bounds
+            var corners: [NSPoint] = []
+            for x in [b.minX, b.maxX] {
+                for y in [b.minY, b.maxY] {
+                    for z in [b.minZ, b.maxZ] {
+                        corners.append(viewPoint(forOpenSCAD: SIMD3<Double>(Double(x), Double(y), Double(z)), store: store))
+                    }
+                }
+            }
+            let xs = corners.map { $0.x }, ys = corners.map { $0.y }
+            if let minX = xs.min(), let maxX = xs.max(), let minY = ys.min(), let maxY = ys.max() {
+                return point.x >= minX && point.x <= maxX && point.y >= minY && point.y <= maxY
+            }
+        }
+        return false
+    }
+
+    func handleFloatingPinKey(_ event: NSEvent) -> NSEvent? {
+        guard let store, let pending = store.pendingPin, pending.floating, store.isPinModeActive,
+              let window, event.window === window,
+              !isHiddenOrHasHiddenAncestor else { return event }
+        if let keyWindow = NSApp.keyWindow, keyWindow !== window { return event }
+        if window.attachedSheet != nil || NSApp.modalWindow != nil { return event }
+        if OverlayKeyboard.isEditingText(NSApp.keyWindow?.firstResponder) ||
+            OverlayKeyboard.isEditingText(window.firstResponder) { return event }
+
+        let modifiers = event.modifierFlags
+        let step: Double
+        if modifiers.contains(.control) || modifiers.contains(.command) {
+            step = 0.1
+        } else if modifiers.contains(.shift) {
+            step = 5
+        } else {
+            step = 1
+        }
+        switch event.keyCode {
+        case OverlayKeyboard.left: store.nudgePendingFloatingPin(dx: -step)
+        case OverlayKeyboard.right: store.nudgePendingFloatingPin(dx: step)
+        case OverlayKeyboard.up:
+            if modifiers.contains(.option) { store.nudgePendingFloatingPin(dz: step) }
+            else { store.nudgePendingFloatingPin(dy: step) }
+        case OverlayKeyboard.down:
+            if modifiers.contains(.option) { store.nudgePendingFloatingPin(dz: -step) }
+            else { store.nudgePendingFloatingPin(dy: -step) }
+        case OverlayKeyboard.pageUp: store.nudgePendingFloatingPin(dz: step)
+        case OverlayKeyboard.pageDown: store.nudgePendingFloatingPin(dz: -step)
+        default: return event
+        }
+        return nil
+    }
+}

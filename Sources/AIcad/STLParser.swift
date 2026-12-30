@@ -44,6 +44,95 @@ struct STLMesh: Equatable {
     var triangleCount: Int { triangles.count }
 }
 
+extension STLMesh {
+    /// Exact nearest point on the mesh surface, in original OpenSCAD coordinates.
+    func nearestSurfacePoint(to target: STLVector) -> (point: STLVector, normal: STLVector)? {
+        guard target.x.isFinite, target.y.isFinite, target.z.isFinite else { return nil }
+
+        func vector(_ v: STLVector) -> SIMD3<Double> {
+            SIMD3<Double>(Double(v.x), Double(v.y), Double(v.z))
+        }
+
+        /// Christer Ericson, Real-Time Collision Detection: closest point by Voronoi regions.
+        func closest(_ p: SIMD3<Double>, _ a: SIMD3<Double>, _ b: SIMD3<Double>, _ c: SIMD3<Double>) -> SIMD3<Double> {
+            let ab = b - a
+            let ac = c - a
+            let ap = p - a
+            let d1 = simd_dot(ab, ap)
+            let d2 = simd_dot(ac, ap)
+            if d1 <= 0 && d2 <= 0 { return a }
+
+            let bp = p - b
+            let d3 = simd_dot(ab, bp)
+            let d4 = simd_dot(ac, bp)
+            if d3 >= 0 && d4 <= d3 { return b }
+
+            let vc = d1 * d4 - d3 * d2
+            if vc <= 0 && d1 >= 0 && d3 <= 0 {
+                return a + (d1 / (d1 - d3)) * ab
+            }
+
+            let cp = p - c
+            let d5 = simd_dot(ab, cp)
+            let d6 = simd_dot(ac, cp)
+            if d6 >= 0 && d5 <= d6 { return c }
+
+            let vb = d5 * d2 - d1 * d6
+            if vb <= 0 && d2 >= 0 && d6 <= 0 {
+                return a + (d2 / (d2 - d6)) * ac
+            }
+
+            let va = d3 * d6 - d5 * d4
+            if va <= 0 && (d4 - d3) >= 0 && (d5 - d6) >= 0 {
+                let w = (d4 - d3) / ((d4 - d3) + (d5 - d6))
+                return b + w * (c - b)
+            }
+
+            let denominator = va + vb + vc
+            let v = vb / denominator
+            let w = vc / denominator
+            return a + ab * v + ac * w
+        }
+
+        let p = vector(target)
+        var bestDistance = Double.infinity
+        var best: (point: STLVector, normal: STLVector)?
+
+        for triangle in triangles {
+            let a = vector(triangle.a)
+            let b = vector(triangle.b)
+            let c = vector(triangle.c)
+            let low = simd_min(a, simd_min(b, c))
+            let high = simd_max(a, simd_max(b, c))
+            let outside = simd_max(low - p, simd_max(p - high, SIMD3<Double>(repeating: 0)))
+            if simd_length_squared(outside) >= bestDistance { continue }
+
+            let cross = simd_cross(b - a, c - a)
+            let length = simd_length(cross)
+            guard length.isFinite, length > 0 else { continue }
+
+            let q = closest(p, a, b, c)
+            let distance = simd_length_squared(q - p)
+            guard distance.isFinite, distance < bestDistance else { continue }
+
+            // STL triangles are wound counterclockwise when viewed from outside.
+            var normal = cross / length
+            let stored = vector(triangle.normal)
+            let storedLength = simd_length(stored)
+            if storedLength.isFinite, storedLength > 0.0001, simd_dot(stored, normal) < 0 {
+                normal = -normal
+            }
+
+            bestDistance = distance
+            best = (
+                point: STLVector(x: Float(q.x), y: Float(q.y), z: Float(q.z)),
+                normal: STLVector(x: Float(normal.x), y: Float(normal.y), z: Float(normal.z))
+            )
+        }
+        return best
+    }
+}
+
 enum STLParserError: LocalizedError, Equatable {
     case empty
     case unrecognized

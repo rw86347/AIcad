@@ -41,6 +41,7 @@ final class CADStore: ObservableObject {
     /// Laser dot placed on the model but not yet confirmed with Done ✓. Never sent to Grok until confirmed.
     @Published var pendingPin: PinPoint?
     @Published var pendingPinRevision = 0
+    var grokReviewPinID: UUID?
     /// Overlay of another tab shown translucently in the active viewport.
     @Published var overlay: OverlayState?
     var overlayMeshSource: STLMesh?
@@ -417,16 +418,27 @@ final class CADStore: ObservableObject {
             grokTask = task
             let reply = try await task.value
             let actions = AIcadActionParser.parse(from: reply.text)
-            let wantsPin = actions.contains { $0.action == "request_pin" }
+            let wantsPlacedPin = actions.contains { $0.action == "place_pin" }
+            let wantsPin = actions.contains { $0.action == "request_pin" } && !wantsPlacedPin
             let wantsOverlay = actions.contains { $0.action == "overlay_tab" }
-            let shown = AIcadActionParser.stripActions(from: reply.text)
             if let code = reply.scadCode, !wantsPin {
                 project.scadCode = code.hasSuffix("\n") ? code : code + "\n"
                 project.isDirty = true
-                messages.append(ChatMessage(role: .assistant, text: shown.isEmpty ? "(action requested)" : shown, appliedCode: true))
+                let message = ChatMessage(role: .assistant, text: assistantMessage(for: reply.text, appliedCode: true), appliedCode: true)
+                messages.append(message)
                 statusText = "Grok updated the model"
                 await renderCurrent()
                 pushHistory("Grok updated the model")
+                if wantsPlacedPin {
+                    if !cancelRequested {
+                        if wantsOverlay { await handleOverlayActions(in: reply.text) }
+                        if let i = messages.firstIndex(where: { $0.id == message.id }) {
+                            messages[i].text = assistantMessage(for: reply.text, appliedCode: true)
+                        }
+                        handleActions(in: reply.text, appliedCode: true)
+                    }
+                    return
+                }
                 if settings.autoVisualReview, compileError == nil, mesh != nil, !cancelRequested {
                     await visualReview(automatic: true)
                 }
@@ -438,9 +450,15 @@ final class CADStore: ObservableObject {
                     await handleOverlayActions(in: reply.text)
                 }
             } else {
-                messages.append(ChatMessage(role: .assistant, text: shown.isEmpty ? "(action requested)" : shown))
+                messages.append(ChatMessage(role: .assistant, text: assistantMessage(for: reply.text)))
                 statusText = "Grok replied"
+                if wantsPlacedPin && wantsOverlay {
+                    await handleOverlayActions(in: reply.text)
+                }
                 handleActions(in: reply.text, appliedCode: false)
+                if wantsPlacedPin && wantsOverlay {
+                    moveOverlayMode = false
+                }
             }
         } catch {
             if cancelRequested || error is CancellationError || (error as? URLError)?.code == .cancelled {
@@ -558,18 +576,27 @@ final class CADStore: ObservableObject {
             }
             grokTask = task
             let reply = try await task.value
-            let shown = AIcadActionParser.stripActions(from: reply.text)
             if let code = reply.scadCode, code.trimmingCharacters(in: .whitespacesAndNewlines) != current.trimmingCharacters(in: .whitespacesAndNewlines) {
                 project.scadCode = code.hasSuffix("\n") ? code : code + "\n"
                 project.isDirty = true
-                messages.append(ChatMessage(role: .assistant, text: shown.isEmpty ? "(action requested)" : shown, appliedCode: true))
+                let message = ChatMessage(role: .assistant, text: assistantMessage(for: reply.text, appliedCode: true), appliedCode: true)
+                messages.append(message)
                 statusText = "Grok refined the model after visual review"
                 isSending = false
                 await renderCurrent()
                 pushHistory("Visual review refinement")
+                if !cancelRequested, let pin = AIcadActionParser.parse(from: reply.text).first(where: { $0.action == "place_pin" }) {
+                    if let i = messages.firstIndex(where: { $0.id == message.id }) {
+                        messages[i].text = assistantMessage(for: reply.text, appliedCode: true)
+                    }
+                    placeProposedPin(pin)
+                }
             } else {
-                messages.append(ChatMessage(role: .assistant, text: shown.isEmpty ? "(action requested)" : shown))
+                messages.append(ChatMessage(role: .assistant, text: assistantMessage(for: reply.text, emptyFallback: "I finished reviewing the model.")))
                 statusText = "Visual review complete"
+                if !cancelRequested, let pin = AIcadActionParser.parse(from: reply.text).first(where: { $0.action == "place_pin" }) {
+                    placeProposedPin(pin)
+                }
             }
         } catch {
             if cancelRequested || error is CancellationError || (error as? URLError)?.code == .cancelled {

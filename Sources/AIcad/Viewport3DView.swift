@@ -73,9 +73,15 @@ struct Viewport3DView: View {
                     .font(.callout.weight(.semibold))
                 Text(pending.coordinateText)
                     .font(.system(.callout, design: .monospaced).weight(.semibold))
-                Text("Drag the dot or click elsewhere to move it")
+                Text(store.isReviewingGrokPin ? (store.pinPrompt ?? "Drag the dot or click elsewhere to move it") : (pending.floating ? "Drag to move in open space, or use arrow keys" : "Drag the dot or click elsewhere to move it"))
                     .font(.caption)
                     .foregroundStyle(.secondary)
+                if pending.floating {
+                    Text(store.isReviewingGrokPin ? "Arrows: X/Y · ⌥↑/↓: Z" : "")
+                        .font(.caption)
+                        .foregroundStyle(.secondary)
+                        .help("Arrow keys move 1 mm; Shift = 5 mm; Command/Control = 0.1 mm. Option + Up/Down or Page Up/Down moves along Z.")
+                }
                 Button("Done ✓") {
                     Task { await store.confirmPendingPin() }
                 }
@@ -486,6 +492,10 @@ final class AIcadSCNView: SCNView {
     /// True while a left-drag is sliding the pending laser dot across the surface.
     private var draggingPendingPin = false
     private var draggingOverlay = false
+    private var draggingFloatingPin = false
+    private var floatingDragOrigin = SIMD3<Double>(repeating: 0)
+    private var floatingDragStartHit = SIMD3<Double>(repeating: 0)
+    private var floatingDragNormal = SIMD3<Double>(0, 0, 1)
     var overlayDragLast: NSPoint?
     var overlayDragVertical = false
     var overlayDragPlanePoint: SIMD3<Double>?
@@ -527,6 +537,10 @@ final class AIcadSCNView: SCNView {
                         return nil
                     }
                 } else if event.keyCode == 53 { // Escape
+                    if store.isReviewingGrokPin {
+                        store.cancelPinMode()
+                        return nil
+                    }
                     if store.pendingPin != nil {
                         store.discardPendingPin()
                         return nil
@@ -549,10 +563,37 @@ final class AIcadSCNView: SCNView {
         downPoint = p
         draggingPendingPin = false
         draggingOverlay = false
+        draggingFloatingPin = false
         if let store, store.overlay != nil, store.moveOverlayMode {
             window?.makeFirstResponder(self)
             draggingOverlay = true
             beginOverlayDrag(at: p, event: event, store: store)
+            return
+        }
+        if let store, store.isPinModeActive, let pending = store.pendingPin, pending.floating {
+            if shouldGrabFloatingPin(at: p, pin: pending, store: store) {
+                let origin = SIMD3<Double>(pending.x, pending.y, pending.z)
+                let r = openSCADRay(at: p, store: store)
+                var normal = r.direction
+                if let camera = pointOfView {
+                    let c = camera.presentation.worldPosition
+                    let cameraPoint = ModelCoordinates.openSCADPoint(
+                        fromSceneWorld: SIMD3<Double>(Double(c.x), Double(c.y), Double(c.z)),
+                        placement: store.placement
+                    )
+                    let delta = origin - cameraPoint
+                    if simd_length(delta) > 1e-9 { normal = simd_normalize(delta) }
+                }
+                if let hit = FloatingPinGeometry.intersection(origin: r.origin, direction: r.direction, planePoint: origin, planeNormal: normal) {
+                    draggingFloatingPin = true
+                    floatingDragOrigin = origin
+                    floatingDragStartHit = hit
+                    floatingDragNormal = normal
+                    window?.makeFirstResponder(self)
+                    return
+                }
+            }
+            super.mouseDown(with: event)
             return
         }
         if let store, store.isPinModeActive, let pending = store.pendingPin {
@@ -573,6 +614,21 @@ final class AIcadSCNView: SCNView {
             continueOverlayDrag(at: p, store: store)
             return
         }
+        if draggingFloatingPin, let store {
+            guard let pending = store.pendingPin, pending.floating else { return }
+            let r = openSCADRay(at: p, store: store)
+            if let hit = FloatingPinGeometry.intersection(
+                origin: r.origin, direction: r.direction,
+                planePoint: floatingDragOrigin, planeNormal: floatingDragNormal
+            ) {
+                let moved = floatingDragOrigin + (hit - floatingDragStartHit)
+                store.setPendingPin(
+                    openSCAD: moved,
+                    normal: SIMD3<Double>(pending.normalX, pending.normalY, pending.normalZ)
+                )
+            }
+            return
+        }
         if draggingPendingPin, let store {
             if let hit = modelHit(at: p, store: store) {
                 store.setPendingPin(openSCAD: hit.point, normal: hit.normal)
@@ -584,9 +640,10 @@ final class AIcadSCNView: SCNView {
 
     override func mouseUp(with event: NSEvent) {
         let up = convert(event.locationInWindow, from: nil)
-        let wasSpecial = draggingOverlay || draggingPendingPin
+        let wasSpecial = draggingOverlay || draggingPendingPin || draggingFloatingPin
         draggingOverlay = false
         draggingPendingPin = false
+        draggingFloatingPin = false
         if wasSpecial {
             downPoint = nil
             return
@@ -595,7 +652,21 @@ final class AIcadSCNView: SCNView {
         defer { downPoint = nil }
         guard let downPoint, hypot(up.x - downPoint.x, up.y - downPoint.y) < 4 else { return }
         guard let store, store.isPinModeActive else { return }
-        // A click places the live pending dot, or moves it to the new spot. Nothing is sent until Done ✓.
+        // A simple click on a floating dot leaves it in place; other clicks move it
+        // within the camera-facing plane and keep it floating in open space.
+        if let pending = store.pendingPin, pending.floating {
+            if shouldGrabFloatingPin(at: up, pin: pending, store: store) {
+                let origin = SIMD3<Double>(pending.x, pending.y, pending.z)
+                let center = viewPoint(forOpenSCAD: origin, store: store)
+                guard hypot(up.x - center.x, up.y - center.y) > 12 else { return }
+                let r = openSCADRay(at: up, store: store)
+                let cameraRay = openSCADRay(at: center, store: store)
+                if let hit = FloatingPinGeometry.intersection(origin: r.origin, direction: r.direction, planePoint: origin, planeNormal: cameraRay.direction) {
+                    store.setPendingPin(openSCAD: hit, normal: SIMD3<Double>(pending.normalX, pending.normalY, pending.normalZ))
+                }
+            }
+            return
+        }
         guard let hit = modelHit(at: up, store: store) else { return }
         store.setPendingPin(openSCAD: hit.point, normal: hit.normal)
     }

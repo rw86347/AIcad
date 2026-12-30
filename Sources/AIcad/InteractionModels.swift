@@ -15,6 +15,8 @@ struct PinPoint: Codable, Equatable, Identifiable {
     var normalZ: Double
     var createdAt: Date
     var color: String
+    /// True for a laser dot in open space, such as the center of a bore.
+    var floating: Bool
 
     init(
         id: UUID = UUID(),
@@ -26,7 +28,8 @@ struct PinPoint: Codable, Equatable, Identifiable {
         normalY: Double = 0,
         normalZ: Double = 1,
         createdAt: Date = Date(),
-        color: String = "red"
+        color: String = "red",
+        floating: Bool = false
     ) {
         self.id = id
         self.label = label
@@ -38,10 +41,11 @@ struct PinPoint: Codable, Equatable, Identifiable {
         self.normalZ = normalZ
         self.createdAt = createdAt
         self.color = LaserColor.normalize(color)
+        self.floating = floating
     }
 
     private enum CodingKeys: String, CodingKey {
-        case id, label, x, y, z, normalX, normalY, normalZ, createdAt, color
+        case id, label, x, y, z, normalX, normalY, normalZ, createdAt, color, floating
     }
 
     init(from decoder: Decoder) throws {
@@ -56,6 +60,7 @@ struct PinPoint: Codable, Equatable, Identifiable {
         normalZ = try c.decode(Double.self, forKey: .normalZ)
         createdAt = try c.decode(Date.self, forKey: .createdAt)
         color = LaserColor.normalize(try c.decodeIfPresent(String.self, forKey: .color))
+        floating = try c.decodeIfPresent(Bool.self, forKey: .floating) ?? false
     }
 
     var displayName: String { "\(color) laser dot (\(label))" }
@@ -219,6 +224,77 @@ struct AIcadAction: Equatable {
     var rotate: [Double]? = nil
     var scale: Double? = nil
     var opacity: Double? = nil
+    /// place_pin fields, in OpenSCAD millimeters.
+    var x: Double? = nil
+    var y: Double? = nil
+    var z: Double? = nil
+    var snap_to_surface: Bool? = nil
+
+    // MARK: - Laser dot proposals
+
+    static func isBoolean(_ value: Any?) -> Bool {
+        guard let n = value as? NSNumber else { return false }
+        return CFGetTypeID(n) == CFBooleanGetTypeID()
+    }
+
+    static func coordinate(_ value: Any?) -> Double? {
+        guard !isBoolean(value), let v = number(value), v.isFinite, Float(v).isFinite else { return nil }
+        return v
+    }
+
+    static func cleaned(_ value: String?) -> String? {
+        guard let text = value?.trimmingCharacters(in: .whitespacesAndNewlines), !text.isEmpty else { return nil }
+        return text
+    }
+
+    var pinCoordinates: [Double]? {
+        guard let x = Self.coordinate(x), let y = Self.coordinate(y), let z = Self.coordinate(z) else { return nil }
+        return [x, y, z]
+    }
+
+    func descriptiveMessage(resolvedPin: PinPoint? = nil, overlayTabName: String? = nil) -> String {
+        let chosen = LaserColor.normalize(color)
+        let note = Self.cleaned(prompt)
+        switch action {
+        case "place_pin":
+            let values = resolvedPin.map { [$0.x, $0.y, $0.z] } ?? pinCoordinates
+            guard let values, values.count == 3 else {
+                return "I couldn't place the laser dot because I didn't provide valid coordinates."
+            }
+            let pinName = resolvedPin?.label ?? Self.cleaned(label) ?? "Proposed location"
+            let pinColor = resolvedPin?.color ?? chosen
+            let coordinates = String(format: "(%.2f, %.2f, %.2f) mm", values[0], values[1], values[2])
+            let floating = resolvedPin?.floating ?? (snap_to_surface == false)
+            let location = floating ? " in open space" : ""
+            let text = "I placed a \(pinColor) laser dot (\(pinName)) at \(coordinates)\(location) for you to review—drag it if needed, then click Done ✓."
+            if let note { return text + " " + note }
+            return text
+        case "request_pin":
+            if let note { return note }
+            let suffix = Self.cleaned(label).map { " (\($0))" } ?? ""
+            return "Please click on the 3D model to place a \(chosen) laser dot\(suffix), then click Done ✓."
+        case "overlay_tab":
+            let tabName = Self.cleaned(overlayTabName) ?? Self.cleaned(tab) ?? "another tab"
+            var text = "I'm overlaying \(tabName) on the current model"
+            if let overlayColor = Self.cleaned(color)?.lowercased() {
+                text += " in \(overlayColor)"
+            }
+            text += "."
+            if let translate, translate.count == 3 {
+                text += String(format: " Position: (%.2f, %.2f, %.2f) mm.", translate[0], translate[1], translate[2])
+            }
+            text += " " + (note ?? "Drag it into position to adjust the placement.")
+            return text
+        case "ask_question":
+            return note ?? "I need a little more information before continuing. Could you clarify what you'd like me to do?"
+        case "confirm_result":
+            return note ?? "Please check the model and tell me whether it looks right or needs any changes."
+        default:
+            if let note { return note }
+            let readable = action.replacingOccurrences(of: "_", with: " ")
+            return "I received the \"\(readable)\" action. Please tell me if you need anything else."
+        }
+    }
 
     static func numbers(_ value: Any?) -> [Double]? {
         if let arr = value as? [Any] {
@@ -264,9 +340,54 @@ enum AIcadActionParser {
             parsed.rotate = AIcadAction.numbers(json["rotate"])
             parsed.scale = AIcadAction.number(json["scale"]) ?? AIcadAction.numbers(json["scale"])?.first
             parsed.opacity = AIcadAction.number(json["opacity"])
+            parsed.x = AIcadAction.coordinate(json["x"])
+            parsed.y = AIcadAction.coordinate(json["y"])
+            parsed.z = AIcadAction.coordinate(json["z"])
+            if parsed.pinCoordinates == nil, let position = json["position"] as? [Any], position.count == 3 {
+                let values = position.compactMap { AIcadAction.coordinate($0) }
+                if values.count == 3 {
+                    parsed.x = values[0]
+                    parsed.y = values[1]
+                    parsed.z = values[2]
+                }
+            }
+            if let snap = json["snap_to_surface"] ?? json["snapToSurface"] {
+                if AIcadAction.isBoolean(snap), let n = snap as? NSNumber {
+                    parsed.snap_to_surface = n.boolValue
+                } else if let s = snap as? String {
+                    switch s.trimmingCharacters(in: .whitespacesAndNewlines).lowercased() {
+                    case "true": parsed.snap_to_surface = true
+                    case "false": parsed.snap_to_surface = false
+                    default: break
+                    }
+                }
+            }
             actions.append(parsed)
         }
         return actions
+    }
+
+    static func fallbackMessage(for actions: [AIcadAction], appliedCode: Bool = false, resolvedPin: PinPoint? = nil) -> String {
+        var visible = actions
+        if actions.contains(where: { $0.action == "place_pin" }) {
+            visible.removeAll { $0.action == "request_pin" }
+        }
+        if visible.isEmpty {
+            return appliedCode ? "I updated the model." : "I didn't have anything else to add. What would you like to do next?"
+        }
+        var lines = visible.map { action in
+            action.descriptiveMessage(resolvedPin: action.action == "place_pin" ? resolvedPin : nil)
+        }
+        if appliedCode {
+            lines.insert("I updated the model.", at: 0)
+        }
+        return lines.joined(separator: "\n\n")
+    }
+
+    static func displayText(from text: String, appliedCode: Bool = false) -> String {
+        let shown = stripActions(from: text)
+        if !shown.isEmpty { return shown }
+        return fallbackMessage(for: parse(from: text), appliedCode: appliedCode)
     }
 
     /// Removes aicad-action blocks so they are not shown as chat text.

@@ -1,4 +1,5 @@
 import Foundation
+import simd
 import AppKit
 import UniformTypeIdentifiers
 
@@ -309,7 +310,7 @@ extension CADStore {
         }
         if !pins.isEmpty {
             let lines = pins.enumerated().map { i, pin in
-                "\(pin.displayName): OpenSCAD position \(pin.coordinateText), surface normal \(pin.normalText)"
+                "\(pin.displayName): OpenSCAD position \(pin.coordinateText), " + (pin.floating ? "floating in open space (no surface normal)" : "surface normal \(pin.normalText)")
             }
             parts.append("Laser dots placed by the user on the 3D model (OpenSCAD millimeters):\n" + lines.joined(separator: "\n"))
         }
@@ -376,10 +377,10 @@ extension CADStore {
 
     /// Places a pin given in OpenSCAD millimeters.
     @discardableResult
-    func placePin(label: String?, x: Double, y: Double, z: Double, normalX: Double, normalY: Double, normalZ: Double, sendToGrok: Bool, color: String? = nil) async -> PinPoint {
+    func placePin(label: String?, x: Double, y: Double, z: Double, normalX: Double, normalY: Double, normalZ: Double, sendToGrok: Bool, color: String? = nil, floating: Bool = false) async -> PinPoint {
         let chosen = LaserColor.normalize(color ?? ((awaitingPin || pinPlacementMode) ? laserColor : "red"))
         let name = (label?.isEmpty == false ? label! : pendingPinLabel) ?? "\(LaserColor.title(chosen)) \(pins.count + 1)"
-        let pin = PinPoint(label: name, x: x, y: y, z: z, normalX: normalX, normalY: normalY, normalZ: normalZ, color: chosen)
+        let pin = PinPoint(label: name, x: x, y: y, z: z, normalX: normalX, normalY: normalY, normalZ: normalZ, color: chosen, floating: floating)
         pins.append(pin)
         pinRevision += 1
         let shouldSend = sendToGrok || awaitingPin
@@ -409,10 +410,123 @@ extension CADStore {
 
     private func f2(_ v: Double) -> String { String(format: "%.2f", v) }
 
-    /// Interprets Grok actions after a reply. Returns true if the reply requested a pin.
+    // MARK: - Laser dots proposed by Grok
+
+    func resolvedProposedPin(for action: AIcadAction) -> PinPoint? {
+        guard let values = action.pinCoordinates else { return nil }
+        var point = SIMD3<Double>(values[0], values[1], values[2])
+        var normal = SIMD3<Double>(0, 0, 1)
+        let snap = action.snap_to_surface ?? true
+        var floating = !snap
+        if let mesh {
+            let target = STLVector(x: Float(point.x), y: Float(point.y), z: Float(point.z))
+            if let hit = mesh.nearestSurfacePoint(to: target) {
+                let nearest = SIMD3<Double>(Double(hit.point.x), Double(hit.point.y), Double(hit.point.z))
+                if snap {
+                    point = nearest
+                    normal = SIMD3<Double>(Double(hit.normal.x), Double(hit.normal.y), Double(hit.normal.z))
+                } else if simd_length(nearest - point) > 0.5 {
+                    floating = true
+                }
+            }
+        } else if snap {
+            floating = true
+        }
+        let color = LaserColor.normalize(action.color)
+        let label = AIcadAction.cleaned(action.label) ?? "Proposed location"
+        return PinPoint(
+            label: label,
+            x: point.x, y: point.y, z: point.z,
+            normalX: normal.x, normalY: normal.y, normalZ: normal.z,
+            color: color,
+            floating: floating
+        )
+    }
+
+    @discardableResult
+    func placeProposedPin(_ action: AIcadAction) -> PinPoint? {
+        guard let pin = resolvedProposedPin(for: action) else {
+            statusText = "Grok did not provide valid coordinates for a laser dot."
+            return nil
+        }
+        pendingPin = pin
+        pendingPinRevision += 1
+        pinPlacementMode = true
+        // Confirming a proposed dot saves it for this model without starting another AI request.
+        awaitingPin = false
+        awaitingConfirmation = false
+        moveOverlayMode = false
+        pendingPinLabel = pin.label
+        laserColor = pin.color
+        grokReviewPinID = pin.id
+        pinPrompt = AIcadAction.cleaned(action.prompt)
+            ?? "Grok placed a \(pin.color) laser dot (\(pin.label)) — drag to adjust or click Done ✓"
+        statusText = "Pending \(pin.displayName) at \(pin.coordinateText) — drag or click to move it, then click Done ✓ (Return)"
+        if pin.floating {
+            statusText = "Pending \(pin.displayName) in open space at \(pin.coordinateText) — drag or use arrow keys to adjust, then click Done ✓ (Return)"
+        }
+        SoundNotifier.ring()
+        return pin
+    }
+
+    var isReviewingGrokPin: Bool {
+        guard let pendingPin, let grokReviewPinID else { return false }
+        return pendingPin.id == grokReviewPinID
+    }
+
+    /// Moves a pending dot through open space without projecting it onto the mesh.
+    func nudgePendingFloatingPin(dx: Double = 0, dy: Double = 0, dz: Double = 0) {
+        guard let pin = pendingPin, pin.floating, isPinModeActive else { return }
+        setPendingPin(
+            openSCAD: SIMD3<Double>(pin.x + dx, pin.y + dy, pin.z + dz),
+            normal: SIMD3<Double>(pin.normalX, pin.normalY, pin.normalZ)
+        )
+    }
+
+    func assistantMessage(for replyText: String, appliedCode: Bool = false, emptyFallback: String? = nil) -> String {
+        let actions = AIcadActionParser.parse(from: replyText)
+        let shown = AIcadActionParser.stripActions(from: replyText)
+        if actions.isEmpty && shown.isEmpty, let emptyFallback { return emptyFallback }
+
+        let proposed = actions.first(where: { $0.action == "place_pin" })
+        let resolved = proposed.flatMap { resolvedProposedPin(for: $0) }
+        var text = shown
+        if shown.isEmpty {
+            var visible = actions
+            if proposed != nil {
+                visible.removeAll { $0.action == "request_pin" }
+            }
+            if visible.isEmpty {
+                text = AIcadActionParser.fallbackMessage(for: [], appliedCode: appliedCode)
+            } else {
+                var lines = visible.map { action -> String in
+                    let tabName = action.action == "overlay_tab" ? action.tab.flatMap { findTab($0)?.name } : nil
+                    return action.descriptiveMessage(
+                        resolvedPin: action.action == "place_pin" ? resolved : nil,
+                        overlayTabName: tabName
+                    )
+                }
+                if appliedCode { lines.insert("I updated the model.", at: 0) }
+                text = lines.joined(separator: "\n\n")
+            }
+        } else if let proposed {
+            if resolved == nil {
+                text += "\n\nI couldn't place the laser dot because I didn't provide valid coordinates."
+            } else if let note = AIcadAction.cleaned(proposed.prompt),
+                      !shown.localizedCaseInsensitiveContains(note) {
+                text += "\n\n" + note
+            }
+        }
+        return text
+    }
+
+    /// Interprets Grok actions after a reply. Returns true if the reply requested or placed a pin.
     @discardableResult
     func handleActions(in replyText: String, appliedCode: Bool) -> Bool {
         let actions = AIcadActionParser.parse(from: replyText)
+        if let pin = actions.first(where: { $0.action == "place_pin" }) {
+            return placeProposedPin(pin) != nil
+        }
         if let pin = actions.first(where: { $0.action == "request_pin" }) {
             awaitingPin = true
             pinPlacementMode = true

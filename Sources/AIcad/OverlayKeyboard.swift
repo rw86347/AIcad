@@ -47,6 +47,9 @@ extension AIcadSCNView {
         guard window != nil, overlayKeyMonitor == nil else { return }
         overlayKeyMonitor = NSEvent.addLocalMonitorForEvents(matching: .keyDown) { [weak self] event in
             guard let self else { return event }
+            if let pending = self.store?.pendingPin, pending.floating, self.store?.isPinModeActive == true {
+                return self.handleFloatingPinKey(event)
+            }
             return self.handleOverlayKey(event)
         }
     }
