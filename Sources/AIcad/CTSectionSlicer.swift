@@ -483,49 +483,75 @@ public struct CTSectionSlicer: Sendable {
     public var planeEpsilon: Double
     /// Endpoints within this distance (mm) are stitched together.
     public var stitchTolerance: Double
-    /// Per-triangle axial extents along `axis`, for fast candidate filtering.
+    /// Per-triangle axial extents along axis, plus 1D uniform slab buckets for O(1) slice lookup.
     private var triMin: [Double] = []
     private var triMax: [Double] = []
-    /// Triangle indices sorted by triMin (for binary search).
-    private var order: [Int] = []
-    private var prefixMax: [Double] = []
+    private var slabMin: Double = 0
+    private var slabScale: Double = 0
+    private var slabs: [[Int]] = []
+    private let slabCount = 256
 
     public init(mesh: CTSTLMesh, axis: CTAxis = .z, planeEpsilon: Double = 1e-7, stitchTolerance: Double = 1e-4) {
         self.mesh = mesh
         self.axis = axis
         self.planeEpsilon = planeEpsilon
         self.stitchTolerance = stitchTolerance
-        var mins: [Double] = [], maxs: [Double] = []
-        mins.reserveCapacity(mesh.triangles.count); maxs.reserveCapacity(mesh.triangles.count)
+        let n = mesh.triangles.count
+        var mins: [Double] = []
+        var maxs: [Double] = []
+        mins.reserveCapacity(n)
+        maxs.reserveCapacity(n)
         let o = axis.origin, d = axis.direction
+        var gMin = Double.infinity
+        var gMax = -Double.infinity
         for t in mesh.triangles {
             let a = ctDot(t.a - o, d), b = ctDot(t.b - o, d), c = ctDot(t.c - o, d)
-            mins.append(Swift.min(a, b, c)); maxs.append(Swift.max(a, b, c))
+            let lo = Swift.min(a, b, c)
+            let hi = Swift.max(a, b, c)
+            mins.append(lo)
+            maxs.append(hi)
+            if lo < gMin { gMin = lo }
+            if hi > gMax { gMax = hi }
         }
-        triMin = mins; triMax = maxs
-        order = Array(mins.indices).sorted { mins[$0] < mins[$1] }
-        var pm: [Double] = [], run = -Double.infinity
-        for i in order { run = Swift.max(run, maxs[i]); pm.append(run) }
-        prefixMax = pm
+        triMin = mins
+        triMax = maxs
+        if n > 0 && gMax > gMin {
+            slabMin = gMin
+            let span = gMax - gMin
+            slabScale = Double(slabCount) / span
+            var buckets = [[Int]](repeating: [], count: slabCount)
+            for i in 0..<n {
+                let b0 = Swift.max(0, Swift.min(slabCount - 1, Int((mins[i] - gMin) * slabScale)))
+                let b1 = Swift.max(0, Swift.min(slabCount - 1, Int((maxs[i] - gMin) * slabScale)))
+                for b in b0...b1 {
+                    buckets[b].append(i)
+                }
+            }
+            slabs = buckets
+        }
     }
 
-    /// Candidate triangles whose axial extent contains the station.
+    /// Candidate triangles whose axial extent contains the station (O(1) slab bucket lookup).
     func candidates(at station: Double) -> [Int] {
-        // last index in order with triMin <= station + eps
-        var lo = 0, hi = order.count
-        let s = station + planeEpsilon
-        while lo < hi {
-            let mid = (lo + hi) / 2
-            if triMin[order[mid]] <= s { lo = mid + 1 } else { hi = mid }
-        }
-        var out: [Int] = []
-        var k = lo - 1
+        guard !slabs.isEmpty else { return [] }
         let sLow = station - planeEpsilon
-        while k >= 0 {
-            if prefixMax[k] < sLow { break }
-            let i = order[k]
-            if triMax[i] >= sLow { out.append(i) }
-            k -= 1
+        let sHigh = station + planeEpsilon
+        let b0 = Swift.max(0, Swift.min(slabCount - 1, Int((sLow - slabMin) * slabScale)))
+        let b1 = Swift.max(0, Swift.min(slabCount - 1, Int((sHigh - slabMin) * slabScale)))
+        var out: [Int] = []
+        if b0 == b1 {
+            let bucket = slabs[b0]
+            out.reserveCapacity(bucket.count)
+            for i in bucket where triMin[i] <= sHigh && triMax[i] >= sLow {
+                out.append(i)
+            }
+        } else {
+            var seen = Set<Int>()
+            for b in b0...b1 {
+                for i in slabs[b] where triMin[i] <= sHigh && triMax[i] >= sLow && seen.insert(i).inserted {
+                    out.append(i)
+                }
+            }
         }
         return out
     }
@@ -533,7 +559,7 @@ public struct CTSectionSlicer: Sendable {
     /// Exact intersection segments of the mesh with the plane at `station`, in 2D slice coordinates.
     public func intersectionSegments(at station: Double) -> [(SIMD2<Double>, SIMD2<Double>)] {
         var segs: [(SIMD2<Double>, SIMD2<Double>)] = []
-        segs.reserveCapacity(mesh.triangles.count / 4)
+        segs.reserveCapacity(256)
         let eps = planeEpsilon
         let o = axis.origin, d = axis.direction
         for ti in candidates(at: station) {

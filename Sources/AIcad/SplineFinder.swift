@@ -37,9 +37,37 @@ struct SplineDetectionResult: Codable, Equatable, Sendable {
     var summary: String
 
     private static func f2(_ v: Double) -> String { String(format: "%.2f", abs(v) < 0.005 ? 0 : v) }
+    private static func f1(_ v: Double) -> String { String(format: "%.1f", abs(v) < 0.05 ? 0 : v) }
     private static func pt(_ p: [Double]) -> String {
         guard p.count == 3 else { return "(0, 0, 0)" }
         return "[\(f2(p[0])), \(f2(p[1])), \(f2(p[2]))]"
+    }
+
+    var userFacingSummary: String {
+        guard found else {
+            return "CT-scan could not find a spline or protruding shaft on this mesh (\(summary))."
+        }
+        let kindLabel: String
+        switch kind {
+        case "maleSpline": kindLabel = "\(toothCount)-tooth male spline"
+        case "femaleSpline": kindLabel = "\(toothCount)-tooth internal female spline"
+        case "keyedShaft": kindLabel = "keyed shaft"
+        case "keyedBore": kindLabel = "keyed bore"
+        case "smoothShaft": kindLabel = "smooth protruding shaft"
+        case "smoothBore": kindLabel = "smooth bore"
+        default: kindLabel = kind
+        }
+        var parts = [
+            "CT-scan found a **\(kindLabel)** along **\(axisName)**",
+            "major ⌀\(Self.f2(majorDiameter)) mm / minor ⌀\(Self.f2(minorDiameter)) mm / pitch ⌀\(Self.f2(pitchDiameter)) mm"
+        ]
+        if let depth = engagementDepth {
+            parts.append("engagement \(Self.f1(depth)) mm")
+        }
+        let tipStr = tipCenter.count == 3
+            ? "(\(Self.f1(tipCenter[0])), \(Self.f1(tipCenter[1])), \(Self.f1(tipCenter[2]))) mm"
+            : "(0, 0, 0)"
+        return "\(parts.joined(separator: " · ")). Placed the laser dot dead-center on the tip at **\(tipStr)** — nudge with arrow keys (or lock X/Y/Z) if needed, then click **Done ✓**."
     }
 
     var aiContextText: String {
@@ -64,7 +92,6 @@ struct SplineDetectionResult: Codable, Equatable, Sendable {
         if let e = splineEndCenter {
             lines.append("- splineEndCenter (outer end of teeth): \(Self.pt(e)) mm")
         }
-        lines.append("Use these EXACT measured coordinates with place_pin (set snap_to_surface: false so the 3D laser crosshair sits dead-center on the tip/center without snapping off-center onto a tooth wall).")
         return lines.joined(separator: "\n")
     }
 
@@ -90,6 +117,17 @@ struct SplineDetectionResult: Codable, Equatable, Sendable {
 }
 
 enum SplineFinder {
+    struct SideHint {
+        var axis: CTAxis
+        var axisBaseName: String
+        var sign: Double // +1 for +axis face, -1 for -axis face
+        var minS: Double
+        var maxS: Double
+        var score: Double
+        var lateralSpanU: Double
+        var lateralSpanV: Double
+    }
+
     private struct LoopSample {
         var station: Double
         var centroid: SIMD2<Double>
@@ -118,64 +156,168 @@ enum SplineFinder {
         var score: Double
         var bestKind: CTFeatureKind
         var bestToothCount: Int
+        var preferredSign: Double
     }
 
-    /// Automatically scans the mesh along its principal axes (longest span first)
-    /// using CT cross-sections to locate a male/female spline, keyed shaft, or protruding shaft tip.
+    /// Fast (~1-2 ms) 6-side bounding-box heuristic ranker (+X, -X, +Y, -Y, +Z, -Z).
+    /// Measures the lateral cross-section span of vertices within 5..45 mm inward from each
+    /// extreme bounding face: a protruding shaft/spline has a compact ~10..75 mm cross-section,
+    /// whereas a housing/flange face is much wider.
+    static func rankSixSides(stlMesh: STLMesh) -> [SideHint] {
+        let b = stlMesh.bounds
+        let minX = Double(b.minX), maxX = Double(b.maxX)
+        let minY = Double(b.minY), maxY = Double(b.maxY)
+        let minZ = Double(b.minZ), maxZ = Double(b.maxZ)
+        let spanX = maxX - minX, spanY = maxY - minY, spanZ = maxZ - minZ
+
+        struct Acc {
+            var uMin = Double.infinity, uMax = -Double.infinity
+            var vMin = Double.infinity, vMax = -Double.infinity
+            var count = 0
+            mutating func add(_ u: Double, _ v: Double) {
+                if u < uMin { uMin = u }; if u > uMax { uMax = u }
+                if v < vMin { vMin = v }; if v > vMax { vMax = v }
+                count += 1
+            }
+            var spanU: Double { count > 0 ? (uMax - uMin) : 0 }
+            var spanV: Double { count > 0 ? (vMax - vMin) : 0 }
+        }
+
+        // 0:+X, 1:-X, 2:+Y, 3:-Y, 4:+Z, 5:-Z
+        var acc = [Acc](repeating: Acc(), count: 6)
+        let depthX = min(45.0, spanX * 0.15)
+        let depthY = min(45.0, spanY * 0.15)
+        let depthZ = min(45.0, spanZ * 0.15)
+        let insetX = min(5.0, depthX * 0.25)
+        let insetY = min(5.0, depthY * 0.25)
+        let insetZ = min(5.0, depthZ * 0.25)
+
+        for tri in stlMesh.triangles {
+            for v in [tri.a, tri.b, tri.c] {
+                let x = Double(v.x), y = Double(v.y), z = Double(v.z)
+                let dxPos = maxX - x
+                if dxPos >= insetX && dxPos <= depthX { acc[0].add(y, z) }
+                let dxNeg = x - minX
+                if dxNeg >= insetX && dxNeg <= depthX { acc[1].add(y, z) }
+                let dyPos = maxY - y
+                if dyPos >= insetY && dyPos <= depthY { acc[2].add(x, z) }
+                let dyNeg = y - minY
+                if dyNeg >= insetY && dyNeg <= depthY { acc[3].add(x, z) }
+                let dzPos = maxZ - z
+                if dzPos >= insetZ && dzPos <= depthZ { acc[4].add(x, y) }
+                let dzNeg = z - minZ
+                if dzNeg >= insetZ && dzNeg <= depthZ { acc[5].add(x, y) }
+            }
+        }
+
+        let specs: [(CTAxis, String, Double, Double, Double, Double, Double)] = [
+            (.x, "X",  1, minX, maxX, spanY, spanZ),
+            (.x, "X", -1, minX, maxX, spanY, spanZ),
+            (.y, "Y",  1, minY, maxY, spanX, spanZ),
+            (.y, "Y", -1, minY, maxY, spanX, spanZ),
+            (.z, "Z",  1, minZ, maxZ, spanX, spanY),
+            (.z, "Z", -1, minZ, maxZ, spanX, spanY),
+        ]
+
+        var hints: [SideHint] = []
+        for (i, sp) in specs.enumerated() {
+            let axialSpan = sp.4 - sp.3
+            guard axialSpan >= 5.0 else { continue }
+            let su = acc[i].spanU
+            let sv = acc[i].spanV
+            let maxLat = max(su, sv)
+            let minLat = min(su, sv)
+            let housingLat = max(1.0, max(sp.5, sp.6))
+            let ratioToHousing = maxLat / housingLat
+            let aspect = minLat > 1.0 ? (maxLat / minLat) : 9.9
+
+            // High score for compact, circular shaft-like protrusion (8..80 mm lateral span)
+            var score = 0.0
+            if acc[i].count >= 12 && maxLat >= 6.0 && maxLat <= 85.0 {
+                score += 100.0 * (1.0 - min(1.0, ratioToHousing))
+                if aspect <= 1.8 { score += 40.0 }
+                else if aspect <= 2.5 { score += 15.0 }
+                if maxLat <= 55.0 { score += 25.0 }
+            }
+            // Tie-breaker: favor longer axial span (shafts usually align with longest axis)
+            score += min(20.0, axialSpan / 40.0)
+
+            hints.append(SideHint(
+                axis: sp.0,
+                axisBaseName: sp.1,
+                sign: sp.2,
+                minS: sp.3,
+                maxS: sp.4,
+                score: score,
+                lateralSpanU: su,
+                lateralSpanV: sv
+            ))
+        }
+        return hints.sorted { $0.score > $1.score }
+    }
+
+    /// Automatically scans the mesh starting with the #1 most shaft-like of the 6 bounding-box sides,
+    /// returning immediately as soon as a high-confidence spline is detected.
     static func detect(in stlMesh: STLMesh) -> SplineDetectionResult {
         guard !stlMesh.triangles.isEmpty else {
             return notFound("Mesh has no triangles.")
         }
         let ctMesh = CTSTLMesh(stlMesh: stlMesh)
-        let axes: [(CTAxis, String)] = [(.x, "X"), (.y, "Y"), (.z, "Z")]
-        let ordered = axes.map { (ax, name) -> (CTAxis, String, Double, Double, Double) in
-            let r = ax.range(of: ctMesh)
-            return (ax, name, r.min, r.max, r.max - r.min)
-        }.sorted { $0.4 > $1.4 }
+        let rankedSides = rankSixSides(stlMesh: stlMesh)
+
+        // Cache slicers per axis so if both +X and -X are probed we build the slab index only once.
+        var slicers: [String: CTSectionSlicer] = [:]
+        func slicer(for axis: CTAxis, name: String) -> CTSectionSlicer {
+            if let existing = slicers[name] { return existing }
+            let s = CTSectionSlicer(mesh: ctMesh, axis: axis)
+            slicers[name] = s
+            return s
+        }
 
         var bestCandidate: CandidateScore? = nil
 
-        for (axis, name, minS, maxS, span) in ordered {
-            guard span >= 5.0 else { continue }
-            if let cand = scanAxis(ctMesh: ctMesh, axis: axis, axisName: name, minS: minS, maxS: maxS) {
+        for side in rankedSides {
+            let sl = slicer(for: side.axis, name: side.axisBaseName)
+            if let cand = scanSide(
+                slicer: sl,
+                side: side
+            ) {
                 if bestCandidate == nil || cand.score > bestCandidate!.score {
                     bestCandidate = cand
                 }
-                // Early exit once we find a strong spline on the dominant axis.
+                // Immediate early exit on a high-confidence spline!
                 if cand.score >= 1000 {
-                    break
+                    return refineCandidate(ctMesh: ctMesh, slicer: sl, candidate: cand)
                 }
             }
         }
 
         guard let winner = bestCandidate else {
-            return notFound("No cylindrical shaft, bore, or spline profile found along X, Y, or Z.")
+            return notFound("No cylindrical shaft, bore, or spline profile found on any of the 6 sides.")
         }
-
-        return refineCandidate(ctMesh: ctMesh, candidate: winner)
+        let sl = slicer(for: winner.axis, name: winner.axisBaseName)
+        return refineCandidate(ctMesh: ctMesh, slicer: sl, candidate: winner)
     }
 
-    private static func scanAxis(
-        ctMesh: CTSTLMesh,
-        axis: CTAxis,
-        axisName: String,
-        minS: Double,
-        maxS: Double
+    private static func scanSide(
+        slicer: CTSectionSlicer,
+        side: SideHint
     ) -> CandidateScore? {
+        let minS = side.minS
+        let maxS = side.maxS
         let span = maxS - minS
-        let slicer = CTSectionSlicer(mesh: ctMesh, axis: axis)
+        let probeDepth = min(160.0, span * 0.45)
 
-        // Coarse stations across the full length + denser sampling near both ends
-        // where protruding shafts and bore mouths live.
-        var fracs: [Double] = [0.015, 0.03, 0.05, 0.075, 0.10, 0.90, 0.925, 0.95, 0.97, 0.985]
-        let steps = 22
-        for i in 1..<steps {
-            fracs.append(Double(i) / Double(steps))
-        }
-        let stations = fracs.sorted().reduce(into: [Double]()) { acc, f in
-            let s = minS + f * span
-            if let last = acc.last, abs(s - last) < max(0.5, span * 0.008) { return }
-            acc.append(s)
+        // Coarse stations concentrated in the outer end zone of this side (9 slices, ~10-15 mm apart).
+        let offsets: [Double] = [0.02, 0.06, 0.12, 0.20, 0.30, 0.42, 0.56, 0.72, 0.90]
+        var stations: [Double] = []
+        stations.reserveCapacity(offsets.count)
+        for f in offsets {
+            let d = max(1.0, f * probeDepth)
+            let s = side.sign > 0 ? (maxS - d) : (minS + d)
+            if s > minS + 0.5 && s < maxS - 0.5 {
+                stations.append(s)
+            }
         }
 
         var clusters: [LoopCluster] = []
@@ -221,22 +363,16 @@ enum SplineFinder {
             }
         }
 
-        // Evaluate the most promising clusters (at least 2 slices).
         let candidates = clusters
             .filter { $0.samples.count >= 2 }
-            .sorted { a, b in
-                let aNearEnd = (a.minStation - minS) < span * 0.12 || (maxS - a.maxStation) < span * 0.12
-                let bNearEnd = (b.minStation - minS) < span * 0.12 || (maxS - b.maxStation) < span * 0.12
-                if aNearEnd != bNearEnd { return aNearEnd }
-                return a.samples.count > b.samples.count
-            }
-            .prefix(12)
+            .sorted { $0.samples.count > $1.samples.count }
+            .prefix(6)
 
         var best: CandidateScore? = nil
 
         for cluster in candidates {
             let sortedSamples = cluster.samples.sorted { $0.station < $1.station }
-            let pickCount = min(7, sortedSamples.count)
+            let pickCount = min(5, sortedSamples.count)
             var picked: [LoopSample] = []
             if pickCount == sortedSamples.count {
                 picked = sortedSamples
@@ -283,14 +419,13 @@ enum SplineFinder {
                 }
             }
 
-            let nearEnd = (cluster.minStation - minS) < span * 0.12 || (maxS - cluster.maxStation) < span * 0.12
             let protrudesFree = sortedSamples.contains { !$0.hasSurrounding && $0.insideMaterial }
             let score: Double
             if splineCount >= 1 {
-                score = 1000.0 + Double(splineCount) * 40.0 + (nearEnd ? 50.0 : 0.0) + (protrudesFree ? 30.0 : 0.0)
+                score = 1000.0 + Double(splineCount) * 40.0 + (protrudesFree ? 30.0 : 0.0)
             } else if keyedCount >= 1 {
-                score = 500.0 + Double(keyedCount) * 25.0 + (nearEnd ? 30.0 : 0.0)
-            } else if smoothCount >= 2 && nearEnd && protrudesFree {
+                score = 500.0 + Double(keyedCount) * 25.0
+            } else if smoothCount >= 2 && protrudesFree {
                 score = 200.0 + Double(smoothCount) * 10.0
             } else {
                 continue
@@ -305,8 +440,8 @@ enum SplineFinder {
             }
 
             let cand = CandidateScore(
-                axis: axis,
-                axisBaseName: axisName,
+                axis: side.axis,
+                axisBaseName: side.axisBaseName,
                 rangeMin: minS,
                 rangeMax: maxS,
                 center: refinedC,
@@ -314,7 +449,8 @@ enum SplineFinder {
                 maxStation: splineStations.max() ?? cluster.maxStation,
                 score: score,
                 bestKind: bestKind,
-                bestToothCount: bestTeeth
+                bestToothCount: bestTeeth,
+                preferredSign: side.sign
             )
             if best == nil || cand.score > best!.score {
                 best = cand
@@ -324,28 +460,43 @@ enum SplineFinder {
         return best
     }
 
-    private static func refineCandidate(ctMesh: CTSTLMesh, candidate: CandidateScore) -> SplineDetectionResult {
+    private static func refineCandidate(
+        ctMesh: CTSTLMesh,
+        slicer: CTSectionSlicer,
+        candidate: CandidateScore
+    ) -> SplineDetectionResult {
         let axis = candidate.axis
         let minS = candidate.rangeMin
         let maxS = candidate.rangeMax
 
-        // Fine scan window around the detected shaft/spline span, clamped to mesh bounds.
-        var fineStart = max(minS + 0.25, candidate.minStation - 40.0)
-        var fineEnd = min(maxS - 0.25, candidate.maxStation + 40.0)
-        if fineEnd - fineStart > 160.0 {
+        // Narrow-band refinement around the detected spline/shaft span (step 2.0 mm, samples 360).
+        var fineStart = max(minS + 0.5, candidate.minStation - 24.0)
+        var fineEnd = min(maxS - 0.5, candidate.maxStation + 24.0)
+        if fineEnd - fineStart > 110.0 {
             let mid = 0.5 * (candidate.minStation + candidate.maxStation)
-            fineStart = max(minS + 0.25, mid - 80.0)
-            fineEnd = min(maxS - 0.25, mid + 80.0)
+            fineStart = max(minS + 0.5, mid - 55.0)
+            fineEnd = min(maxS - 0.5, mid + 55.0)
         }
         if fineEnd <= fineStart + 1.0 {
-            fineStart = minS + 0.25
-            fineEnd = maxS - 0.25
+            fineStart = minS + 0.5
+            fineEnd = maxS - 0.5
         }
 
-        let mapper = SplineMapper(mesh: ctMesh, axis: axis, center: candidate.center, samples: 1440)
-        let map = mapper.map(from: fineStart, through: fineEnd, step: 1.5)
+        // Reuse the pre-indexed slab slicer directly (zero redundant index rebuild!).
+        let mapper = SplineMapper(mesh: ctMesh, axis: axis, center: candidate.center, samples: 360)
+        var fineSlices: [CTSliceFeature] = []
+        for s in CTSectionSlicer.stations(from: fineStart, through: fineEnd, step: 2.0) {
+            fineSlices.append(mapper.analyzeSlice(slicer.slice(at: s)))
+        }
+        let map = SplineMapper.buildMap(
+            slices: fineSlices,
+            axis: axis,
+            center: candidate.center,
+            step: 2.0,
+            minToothHeight: mapper.minToothHeight,
+            preferredStation: nil
+        )
 
-        // Re-center on the mean centroid of the spline/feature loops for sub-0.05 mm accuracy.
         let featureSlices = map.slices.filter { sl in
             if let r = map.splineRegion {
                 return sl.station >= r.startStation - 0.5 && sl.station <= r.endStation + 0.5 && sl.featureLoop != nil
@@ -360,44 +511,25 @@ enum SplineFinder {
             refinedCenter = candidate.center
         }
 
-        // Decide which end is the free protruding tip (male) or open entry mouth (female).
         let regionStart = map.engagementStart ?? map.featureStart ?? fineStart
         let regionEnd = map.engagementEnd ?? map.featureEnd ?? fineEnd
-        let distToMax = abs(maxS - regionEnd)
-        let distToMin = abs(regionStart - minS)
-
-        let slicer = CTSectionSlicer(mesh: ctMesh, axis: axis)
-        let mapperRefined = SplineMapper(mesh: ctMesh, axis: axis, center: refinedCenter, samples: 720)
-
         let isInternal = map.splineKind.isInternal || candidate.bestKind.isInternal
-        let highEndIsTip: Bool
-        if !isInternal {
-            let highSlice = map.slices.last(where: { $0.featureLoop != nil })
-            let lowSlice = map.slices.first(where: { $0.featureLoop != nil })
-            let highFree = (highSlice?.surroundingLoop == nil)
-            let lowFree = (lowSlice?.surroundingLoop == nil)
-            if highFree != lowFree {
-                highEndIsTip = highFree
-            } else {
-                highEndIsTip = distToMax <= distToMin
-            }
-        } else {
-            highEndIsTip = distToMax <= distToMin
-        }
+        let highEndIsTip: Bool = candidate.preferredSign > 0
 
         let dirSign: Double = highEndIsTip ? 1.0 : -1.0
         let signedAxisName = (dirSign > 0 ? "+" : "-") + candidate.axisBaseName
         let dirVec = axis.direction * dirSign
 
-        // Find the exact physical tip (for male protruding shaft) or entry mouth (for female internal bore).
+        // Exact physical tip (male) or entry mouth (female).
         let startWalk = highEndIsTip ? max(regionEnd, map.featureEnd ?? regionEnd) : min(regionStart, map.featureStart ?? regionStart)
         var tipStation = startWalk
         if isInternal {
+            let mapperRefined = SplineMapper(mesh: ctMesh, axis: axis, center: refinedCenter, samples: 360)
             var probe = startWalk
             let limit = highEndIsTip ? maxS : minS
-            let stepOut = 0.25 * dirSign
+            let stepOut = 0.5 * dirSign
             var stepsTaken = 0
-            while stepsTaken < 200 {
+            while stepsTaken < 100 {
                 let next = probe + stepOut
                 if (dirSign > 0 && next > limit) || (dirSign < 0 && next < limit) { break }
                 let sec = slicer.slice(at: next)
@@ -410,8 +542,6 @@ enum SplineFinder {
                 stepsTaken += 1
             }
         } else {
-            // Exact physical shaft tip: furthest mesh vertex along dirSign inside the shaft's radial envelope
-            // around refinedCenter (immune to single-slice 3D-scan gaps and instantaneous).
             let shaftRadiusBound = max(16.0, (map.majorDiameter > 1 ? map.majorDiameter : 30.0) * 0.65)
             for tri in ctMesh.triangles {
                 for v in [tri.a, tri.b, tri.c] {
