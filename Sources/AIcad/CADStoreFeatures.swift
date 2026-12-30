@@ -376,6 +376,9 @@ extension CADStore {
         pinAxisLock = .free
         showPinFineTuneModal = false
         editingPinID = nil
+        rightClickMode = .pin
+        drillDraft = nil
+        drillPreviewRevision += 1
         if wasAwaiting {
             messages.append(ChatMessage(role: .user, text: "Laser dot placement cancelled."))
             statusText = "Laser dot placement cancelled"

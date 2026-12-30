@@ -24,7 +24,7 @@ struct LaserDotFineTuneModal: View {
                         .fill(LaserColor.swiftUI(pin.color))
                         .frame(width: 12, height: 12)
                         .shadow(color: LaserColor.swiftUI(pin.color), radius: 4)
-                    Text(isEditingExisting ? "Edit Laser Dot" : "Place Laser Dot")
+                    Text(isEditingExisting ? "Edit Laser Dot" : (store.rightClickMode == .drill ? "Drill a Hole" : "Place Laser Dot"))
                         .font(.callout.weight(.semibold))
                     if let part = pin.partBadgeText {
                         Text(part)
@@ -52,6 +52,15 @@ struct LaserDotFineTuneModal: View {
                     .help("Close")
                 }
 
+                if !isEditingExisting {
+                    RightClickModeChooser()
+                        .environmentObject(store)
+                }
+
+                if !isEditingExisting && store.rightClickMode == .drill {
+                    DrillHoleForm()
+                        .environmentObject(store)
+                } else {
                 // Name / Label Picker (existing names + custom typing)
                 VStack(alignment: .leading, spacing: 5) {
                     Text("Name / Pair Label")
@@ -196,9 +205,10 @@ struct LaserDotFineTuneModal: View {
                     .controlSize(.small)
                     .buttonStyle(.borderedProminent)
                 }
+                }
             }
             .padding(12)
-            .frame(width: 296)
+            .frame(width: 330)
             .background(.regularMaterial, in: RoundedRectangle(cornerRadius: 12))
             .overlay(
                 RoundedRectangle(cornerRadius: 12)

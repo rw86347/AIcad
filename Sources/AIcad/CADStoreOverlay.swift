@@ -130,6 +130,9 @@ extension CADStore {
     /// Right-click on a 3D surface: stage a pending dot at that exact point and open the Fine-Tune & Name modal.
     func beginRightClickPin(openSCAD point: SIMD3<Double>, normal: SIMD3<Double>, partID: String?, partName: String?) {
         editingPinID = nil
+        rightClickMode = .pin
+        drillDraft = DrillHoleDraft(point: point, normal: normal, partID: partID, partName: partName)
+        drillPreviewRevision += 1
         pendingPin = nil
         pinPlacementMode = true
         if !awaitingPin {
@@ -166,6 +169,8 @@ extension CADStore {
     /// Right-click on an already-placed laser dot: open the Fine-Tune & Name modal for that dot.
     func beginEditingExistingPin(id: UUID) {
         guard pins.contains(where: { $0.id == id }) else { return }
+        rightClickMode = .pin
+        drillPreviewRevision += 1
         editingPinID = id
         showPinFineTuneModal = true
     }
@@ -237,6 +242,11 @@ extension CADStore {
             if markFloating { p.floating = true }
             pendingPin = p
             pendingPinRevision += 1
+        }
+        if var d = drillDraft, editingPinID == nil, let p = pendingPin {
+            d.point = SIMD3(p.x, p.y, p.z)
+            drillDraft = d
+            drillPreviewRevision += 1
         }
     }
 

@@ -306,7 +306,7 @@ struct SceneKitContainer: NSViewRepresentable {
         }
         if coordinator.pinRevision != store.pinRevision {
             coordinator.pinRevision = store.pinRevision
-            coordinator.showPins(store.pins, pending: store.pendingPin, placement: store.placement)
+            coordinator.showPins(store.pins, pending: store.isDrillModeActive ? nil : store.pendingPin, placement: store.placement)
             coordinator.pendingPinRevision = store.pendingPinRevision
         }
         if coordinator.overlayRevision != store.overlayRevision || coordinator.overlayGeometryRevision != store.geometryRevision || coordinator.pinRevision == -1 {
@@ -317,7 +317,7 @@ struct SceneKitContainer: NSViewRepresentable {
         }
         if coordinator.pendingPinRevision != store.pendingPinRevision {
             coordinator.pendingPinRevision = store.pendingPinRevision
-            coordinator.showPins(store.pins, pending: store.pendingPin, placement: store.placement)
+            coordinator.showPins(store.pins, pending: store.isDrillModeActive ? nil : store.pendingPin, placement: store.placement)
         }
         if let scn = view as? AIcadSCNView {
             scn.store = store
@@ -333,6 +333,12 @@ struct SceneKitContainer: NSViewRepresentable {
             coordinator.partTransformRevision = store.partTransformRevision
             coordinator.partTransformGeometry = store.geometryRevision
             coordinator.applyPartTransforms(store: store)
+        }
+        if coordinator.drillPreviewRevision != store.drillPreviewRevision || coordinator.drillPreviewGeometry != store.geometryRevision {
+            coordinator.drillPreviewRevision = store.drillPreviewRevision
+            coordinator.drillPreviewGeometry = store.geometryRevision
+            coordinator.showDrillPreview(store.drillPreviewCylinder, placement: store.placement)
+            coordinator.showPins(store.pins, pending: store.isDrillModeActive ? nil : store.pendingPin, placement: store.placement)
         }
         if coordinator.cameraResetToken != store.cameraResetToken {
             coordinator.cameraResetToken = store.cameraResetToken
@@ -449,6 +455,43 @@ struct SceneKitContainer: NSViewRepresentable {
             node.renderingOrder = 10
             node.transform = OverlayGeometry.sceneTransform(overlay: overlay, overlayMesh: mesh, activePlacement: placement)
             overlayNode.addChildNode(node)
+        }
+
+        var drillPreviewRevision = -1
+        var drillPreviewGeometry = -1
+
+        /// Live translucent drill-bit preview while the right-click modal is in Drill a Hole mode.
+        func showDrillPreview(_ cylinder: DrillHoleCode.Cylinder?, placement: ModelCoordinates.Placement) {
+            zUpRoot.childNode(withName: "drillPreview", recursively: false)?.removeFromParentNode()
+            guard let cylinder, cylinder.length > 0, cylinder.radius > 0 else { return }
+            let geo = SCNCylinder(radius: CGFloat(cylinder.radius), height: CGFloat(cylinder.length))
+            geo.radialSegmentCount = 64
+            let mat = SCNMaterial()
+            mat.diffuse.contents = NSColor(srgbRed: 1.0, green: 0.35, blue: 0.12, alpha: 1)
+            mat.emission.contents = NSColor(srgbRed: 0.45, green: 0.12, blue: 0.02, alpha: 1)
+            mat.lightingModel = .blinn
+            mat.isDoubleSided = true
+            mat.writesToDepthBuffer = false
+            mat.readsFromDepthBuffer = false
+            geo.materials = [mat]
+            let node = SCNNode(geometry: geo)
+            node.name = "drillPreview"
+            node.opacity = 0.45
+            node.renderingOrder = 50
+            let mid = (cylinder.start + cylinder.end) / 2
+            let local = ModelCoordinates.geometryLocal(fromOpenSCAD: mid, placement: placement)
+            node.simdPosition = SIMD3<Float>(Float(local.x), Float(local.y), Float(local.z))
+            // SCNCylinder is aligned with +Y; rotate +Y onto the drill direction.
+            let d = cylinder.direction
+            let from = SIMD3<Float>(0, 1, 0)
+            let to = simd_normalize(SIMD3<Float>(Float(d.x), Float(d.y), Float(d.z)))
+            let dot = simd_dot(from, to)
+            if dot < -0.99999 {
+                node.simdOrientation = simd_quatf(angle: .pi, axis: SIMD3<Float>(1, 0, 0))
+            } else if dot < 0.99999 {
+                node.simdOrientation = simd_quatf(from: from, to: to)
+            }
+            zUpRoot.addChildNode(node)
         }
 
         func showPins(_ pins: [PinPoint], pending: PinPoint? = nil, placement: ModelCoordinates.Placement) {

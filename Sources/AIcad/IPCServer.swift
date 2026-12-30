@@ -267,6 +267,8 @@ enum IPCRouter {
             return await pinNudge(request)
         case ("POST", "/pin/align"):
             return await pinAlign(request)
+        case ("POST", "/hole/drill"):
+            return await holeDrill(request)
         case ("POST", "/overlay"):
             return await overlaySet(request)
         case ("POST", "/overlay/nudge"):

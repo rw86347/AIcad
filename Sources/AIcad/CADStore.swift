@@ -73,6 +73,11 @@ final class CADStore: ObservableObject {
     @Published var showPinFineTuneModal = false
     /// Step size (mm) for the fine-tune modal +/- buttons.
     @Published var pinFineTuneStep: Double = 0.5
+    /// Right-click modal mode: Set Pin / Laser Dot vs Drill a Hole.
+    @Published var rightClickMode: DrillHoleCode.Mode = .pin
+    @Published var drillDraft: DrillHoleDraft?
+    @Published var drillPreviewRevision = 0
+    var drillUndoNeedsAfterSnapshot = false
     /// Whether 1-click paired-dot alignment also scales the moving part (when >= 2 pairs).
     @Published var alignMatchScale: Bool = true
     var grokReviewPinID: UUID?
