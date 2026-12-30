@@ -165,16 +165,19 @@ extension CADStore {
     }
 
     func nudgeOverlay(dx: Double = 0, dy: Double = 0, dz: Double = 0) {
+        guard let current = overlay else { return }
+        let d = current.clampedDelta(dx: dx, dy: dy, dz: dz)
+        guard d.x.isFinite, d.y.isFinite, d.z.isFinite, d != .zero else { return }
         updateOverlay { s in
-            s.translateX += dx
-            s.translateY += dy
-            s.translateZ += dz
+            s.applyNudge(dx: dx, dy: dy, dz: dz)
         }
     }
 
     func resetOverlayTransform() {
         updateOverlay { s in
-            s.translateX = 0; s.translateY = 0; s.translateZ = 0
+            if !s.lockX { s.translateX = 0 }
+            if !s.lockY { s.translateY = 0 }
+            if !s.lockZ { s.translateZ = 0 }
             s.rotateX = 0; s.rotateY = 0; s.rotateZ = 0
             s.scale = 1
         }

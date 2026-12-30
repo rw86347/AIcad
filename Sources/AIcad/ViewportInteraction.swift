@@ -66,6 +66,7 @@ extension AIcadSCNView {
     func beginOverlayDrag(at point: NSPoint, event: NSEvent, store: CADStore) {
         overlayDragLast = point
         overlayDragVertical = event.modifierFlags.contains(.option) || event.modifierFlags.contains(.shift)
+            || (store.overlay?.usesZForVerticalMovement ?? false)
         guard let ref = overlayReferenceWorld(store: store) else { overlayDragPlanePoint = nil; return }
         overlayDragPlanePoint = ref
         if overlayDragVertical {
@@ -92,12 +93,12 @@ extension AIcadSCNView {
             if let hit = planeHit(at: point, planePoint: ref, planeNormal: overlayDragPlaneNormal), let last = overlayDragLastHit {
                 let dz = hit.y - last.y // SceneKit Y == OpenSCAD Z
                 overlayDragLastHit = hit
-                store.nudgeOverlay(dz: dz)
+                applyOverlayDrag(dx: 0, dy: 0, dz: dz, store: store)
             } else if let last = overlayDragLast {
                 // Fallback: vertical pixels scaled by distance.
                 let dy = Double(point.y - last.y)
                 let dist = cameraDistance(to: ref)
-                store.nudgeOverlay(dz: dy * dist * 0.0015)
+                applyOverlayDrag(dx: 0, dy: 0, dz: dy * dist * 0.0015, store: store)
             }
         } else {
             guard let hit = planeHit(at: point, planePoint: ref, planeNormal: overlayDragPlaneNormal) else { return }
@@ -105,8 +106,14 @@ extension AIcadSCNView {
             let dx = hit.x - last.x          // SceneKit X == OpenSCAD X
             let dy = -(hit.z - last.z)       // SceneKit -Z == OpenSCAD Y
             overlayDragLastHit = hit
-            store.nudgeOverlay(dx: dx, dy: dy)
+            applyOverlayDrag(dx: dx, dy: dy, dz: 0, store: store)
         }
+    }
+
+    func applyOverlayDrag(dx: Double, dy: Double, dz: Double, store: CADStore) {
+        guard let overlay = store.overlay else { return }
+        let d = overlay.clampedDelta(dx: dx, dy: dy, dz: dz)
+        store.nudgeOverlay(dx: d.x, dy: d.y, dz: d.z)
     }
 
     func cameraDistance(to p: SIMD3<Double>) -> Double {

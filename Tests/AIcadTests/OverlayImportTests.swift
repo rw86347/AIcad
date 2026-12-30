@@ -1,6 +1,7 @@
 import XCTest
 import Foundation
 import simd
+import AppKit
 @testable import AIcad
 
 final class OverlayImportTests: XCTestCase {
@@ -75,7 +76,7 @@ final class OverlayImportTests: XCTestCase {
         if let t = translate {
             node = ",\"nodes\":[{\"mesh\":0,\"translation\":[\(t[0]),\(t[1]),\(t[2])]}],\"scenes\":[{\"nodes\":[0]}],\"scene\":0"
         }
-        var json = "{\"asset\":{\"version\":\"2.0\"},\"buffers\":[{\"byteLength\":\(bin.count)}],\"bufferViews\":[{\"buffer\":0,\"byteOffset\":0,\"byteLength\":36},{\"buffer\":0,\"byteOffset\":36,\"byteLength\":6}],\"accessors\":[{\"bufferView\":0,\"componentType\":5126,\"count\":3,\"type\":\"VEC3\"},{\"bufferView\":1,\"componentType\":5123,\"count\":3,\"type\":\"SCALAR\"}],\"meshes\":[{\"primitives\":[{\"attributes\":{\"POSITION\":0},\"indices\":1}]}]\(node)}"
+        let json = "{\"asset\":{\"version\":\"2.0\"},\"buffers\":[{\"byteLength\":\(bin.count)}],\"bufferViews\":[{\"buffer\":0,\"byteOffset\":0,\"byteLength\":36},{\"buffer\":0,\"byteOffset\":36,\"byteLength\":6}],\"accessors\":[{\"bufferView\":0,\"componentType\":5126,\"count\":3,\"type\":\"VEC3\"},{\"bufferView\":1,\"componentType\":5123,\"count\":3,\"type\":\"SCALAR\"}],\"meshes\":[{\"primitives\":[{\"attributes\":{\"POSITION\":0},\"indices\":1}]}]\(node)}"
         var jsonData = Data(json.utf8)
         while jsonData.count % 4 != 0 { jsonData.append(0x20) }
         while bin.count % 4 != 0 { bin.append(0) }
@@ -166,5 +167,149 @@ final class OverlayImportTests: XCTestCase {
                                 minX: -5, minY: -20, minZ: 0, maxX: 5, maxY: 0, maxZ: 30)
         let snap = RenderStatsSnapshot(stats)
         XCTAssertEqual(snap.boundsText, "X: [-5.00, 5.00], Y: [-20.00, 0.00], Z: [0.00, 30.00]")
+    }
+}
+
+extension OverlayImportTests {
+    private func lockedOverlay(_ x: Bool, _ y: Bool, _ z: Bool) -> OverlayState {
+        OverlayState(tabID: UUID(), tabName: "Motor", tabSlug: "motor", lockX: x, lockY: y, lockZ: z)
+    }
+
+    private func assertDelta(_ actual: SIMD3<Double>?, _ x: Double, _ y: Double, _ z: Double,
+                             file: StaticString = #filePath, line: UInt = #line) {
+        guard let actual else {
+            XCTFail("Expected a movement delta", file: file, line: line)
+            return
+        }
+        XCTAssertEqual(actual.x, x, accuracy: 1e-9, file: file, line: line)
+        XCTAssertEqual(actual.y, y, accuracy: 1e-9, file: file, line: line)
+        XCTAssertEqual(actual.z, z, accuracy: 1e-9, file: file, line: line)
+    }
+
+    @MainActor
+    func testAxisLockClampingForDragAndNudge() {
+        let previous = CADStore.shared
+        defer { CADStore.shared = previous }
+        let store = CADStore()
+        let view = AIcadSCNView()
+
+        // All eight combinations cover unlocked, one axis, two axes, and all three axes.
+        for mask in 0..<8 {
+            let x = (mask & 1) != 0
+            let y = (mask & 2) != 0
+            let z = (mask & 4) != 0
+            store.overlay = lockedOverlay(x, y, z)
+            let expected = SIMD3<Double>(x ? 0 : 10, y ? 0 : 5, z ? 0 : 2)
+            assertDelta(store.overlay?.clampedDelta(dx: 10, dy: 5, dz: 2), expected.x, expected.y, expected.z)
+
+            view.applyOverlayDrag(dx: 10, dy: 5, dz: 2, store: store)
+            assertDelta(store.overlay.map { SIMD3($0.translateX, $0.translateY, $0.translateZ) },
+                        expected.x, expected.y, expected.z)
+
+            store.nudgeOverlay(dx: 10, dy: 5, dz: 2)
+            assertDelta(store.overlay.map { SIMD3($0.translateX, $0.translateY, $0.translateZ) },
+                        expected.x * 2, expected.y * 2, expected.z * 2)
+
+            store.nudgeOverlay(dx: -20, dy: -10, dz: -4)
+            assertDelta(store.overlay.map { SIMD3($0.translateX, $0.translateY, $0.translateZ) }, 0, 0, 0)
+        }
+        XCTAssertTrue(lockedOverlay(true, true, false).usesZForVerticalMovement)
+        XCTAssertFalse(lockedOverlay(true, true, true).usesZForVerticalMovement)
+        XCTAssertFalse(lockedOverlay(true, false, false).usesZForVerticalMovement)
+
+        let status = IPCRouter.overlayObject(lockedOverlay(true, false, true))
+        XCTAssertEqual(status["lockX"] as? Bool, true)
+        XCTAssertEqual(status["lockY"] as? Bool, false)
+        XCTAssertEqual(status["lockZ"] as? Bool, true)
+    }
+
+    func testArrowKeyDeltaComputation() {
+        let o = lockedOverlay(false, false, false)
+        func key(_ code: UInt16, _ flags: NSEvent.ModifierFlags = [], _ state: OverlayState? = nil) -> SIMD3<Double>? {
+            OverlayKeyboard.delta(keyCode: code, modifiers: flags, overlay: state ?? o)
+        }
+        assertDelta(key(123), -1, 0, 0)
+        assertDelta(key(124), 1, 0, 0)
+        assertDelta(key(126), 0, 1, 0)
+        assertDelta(key(125), 0, -1, 0)
+        assertDelta(key(116), 0, 0, 1)
+        assertDelta(key(121), 0, 0, -1)
+
+        assertDelta(key(124, [.shift, .numericPad, .function]), 5, 0, 0)
+        assertDelta(key(125, .shift), 0, -5, 0)
+        assertDelta(key(123, .control), -0.1, 0, 0)
+        assertDelta(key(126, .command), 0, 0.1, 0)
+        assertDelta(key(116, [.control, .shift]), 0, 0, 0.1)
+
+        assertDelta(key(126, .option), 0, 0, 1)
+        assertDelta(key(125, .option), 0, 0, -1)
+        assertDelta(key(126, [.option, .shift]), 0, 0, 5)
+        assertDelta(key(125, [.option, .control]), 0, 0, -0.1)
+        assertDelta(key(124, .option), 1, 0, 0)
+
+        let xy = lockedOverlay(true, true, false)
+        assertDelta(key(126, [], xy), 0, 0, 1)
+        assertDelta(key(125, [], xy), 0, 0, -1)
+        assertDelta(key(126, .shift, xy), 0, 0, 5)
+        assertDelta(key(123, [], xy), 0, 0, 0)
+
+        let onlyX = lockedOverlay(true, false, false)
+        assertDelta(key(124, [], onlyX), 0, 0, 0)
+        assertDelta(key(126, [], onlyX), 0, 1, 0)
+
+        let z = lockedOverlay(false, false, true)
+        assertDelta(key(126, .option, z), 0, 0, 0)
+        assertDelta(key(116, [], z), 0, 0, 0)
+        assertDelta(key(121, [], z), 0, 0, 0)
+
+        let all = lockedOverlay(true, true, true)
+        for code: UInt16 in [123, 124, 125, 126, 116, 121] {
+            assertDelta(key(code, [], all), 0, 0, 0)
+        }
+        XCTAssertNil(key(0))
+    }
+
+    func testOverlayStateBackwardCompatibleDecoding() throws {
+        let id = UUID()
+        let legacy = """
+        {
+          "tabID": "\(id.uuidString)", "tabName": "Cat", "tabSlug": "cat",
+          "color": "green", "opacity": 0.5,
+          "translateX": 1, "translateY": 2, "translateZ": 3,
+          "rotateX": 0, "rotateY": 0, "rotateZ": 90, "scale": 2
+        }
+        """
+        let state = try JSONDecoder().decode(OverlayState.self, from: Data(legacy.utf8))
+        XCTAssertEqual(state.tabID, id)
+        XCTAssertEqual(state.tabName, "Cat")
+        XCTAssertEqual(state.color, "green")
+        XCTAssertEqual(state.translateZ, 3)
+        XCTAssertEqual(state.rotateZ, 90)
+        XCTAssertEqual(state.scale, 2)
+        XCTAssertFalse(state.lockX)
+        XCTAssertFalse(state.lockY)
+        XCTAssertFalse(state.lockZ)
+
+        var locked = state
+        locked.lockX = true
+        locked.lockZ = true
+        let decoded = try JSONDecoder().decode(OverlayState.self, from: JSONEncoder().encode(locked))
+        XCTAssertEqual(decoded, locked)
+
+        var object = try XCTUnwrap(JSONSerialization.jsonObject(with: Data(legacy.utf8)) as? [String: Any])
+        object["lockY"] = NSNull()
+        object["lockX"] = true
+        let partial = try JSONDecoder().decode(OverlayState.self, from: JSONSerialization.data(withJSONObject: object))
+        XCTAssertTrue(partial.lockX)
+        XCTAssertFalse(partial.lockY)
+        XCTAssertFalse(partial.lockZ)
+    }
+
+    @MainActor
+    func testOverlayKeyboardLeavesTextEditingAlone() {
+        XCTAssertTrue(OverlayKeyboard.isEditingText(NSTextView()))
+        XCTAssertTrue(OverlayKeyboard.isEditingText(NSTextField()))
+        XCTAssertFalse(OverlayKeyboard.isEditingText(NSView()))
+        XCTAssertFalse(OverlayKeyboard.isEditingText(nil))
     }
 }

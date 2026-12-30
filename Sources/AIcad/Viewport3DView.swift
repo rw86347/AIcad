@@ -176,6 +176,10 @@ struct SceneKitContainer: NSViewRepresentable {
         return view
     }
 
+    static func dismantleNSView(_ view: SCNView, coordinator: Coordinator) {
+        (view as? AIcadSCNView)?.removeKeyMonitors()
+    }
+
     func updateNSView(_ view: SCNView, context: Context) {
         let coordinator = context.coordinator
         if coordinator.geometryRevision != store.geometryRevision {
@@ -488,11 +492,30 @@ final class AIcadSCNView: SCNView {
     var overlayDragPlaneNormal = SIMD3<Double>(0, 1, 0)
     var overlayDragLastHit: SIMD3<Double>?
     private var keyMonitor: Any?
+    var overlayKeyMonitor: Any?
 
     override var acceptsFirstResponder: Bool { true }
 
+    func removeKeyMonitors() {
+        if let keyMonitor {
+            NSEvent.removeMonitor(keyMonitor)
+            self.keyMonitor = nil
+        }
+        removeOverlayKeyMonitor()
+    }
+
+    deinit {
+        if let keyMonitor { NSEvent.removeMonitor(keyMonitor) }
+        if let overlayKeyMonitor { NSEvent.removeMonitor(overlayKeyMonitor) }
+    }
+
     override func viewDidMoveToWindow() {
         super.viewDidMoveToWindow()
+        if window != nil {
+            installOverlayKeyMonitor()
+        } else {
+            removeOverlayKeyMonitor()
+        }
         if window != nil, keyMonitor == nil {
             keyMonitor = NSEvent.addLocalMonitorForEvents(matching: .keyDown) { [weak self] event in
                 guard let self, let store = self.store, event.window === self.window else { return event }
@@ -527,6 +550,7 @@ final class AIcadSCNView: SCNView {
         draggingPendingPin = false
         draggingOverlay = false
         if let store, store.overlay != nil, store.moveOverlayMode {
+            window?.makeFirstResponder(self)
             draggingOverlay = true
             beginOverlayDrag(at: p, event: event, store: store)
             return

@@ -19,6 +19,9 @@ struct OverlayState: Codable, Equatable {
     var rotateY: Double = 0
     var rotateZ: Double = 0
     var scale: Double = 1.0
+    var lockX: Bool = false
+    var lockY: Bool = false
+    var lockZ: Bool = false
 
     init(
         tabID: UUID,
@@ -32,7 +35,10 @@ struct OverlayState: Codable, Equatable {
         rotateX: Double = 0,
         rotateY: Double = 0,
         rotateZ: Double = 0,
-        scale: Double = 1.0
+        scale: Double = 1.0,
+        lockX: Bool = false,
+        lockY: Bool = false,
+        lockZ: Bool = false
     ) {
         self.tabID = tabID
         self.tabName = tabName
@@ -46,6 +52,9 @@ struct OverlayState: Codable, Equatable {
         self.rotateY = rotateY
         self.rotateZ = rotateZ
         self.scale = scale
+        self.lockX = lockX
+        self.lockY = lockY
+        self.lockZ = lockZ
     }
 
     private static func f2(_ v: Double) -> String { String(format: "%.2f", abs(v) < 0.005 ? 0 : v) }
@@ -108,6 +117,54 @@ struct OverlayState: Codable, Equatable {
         var t = matrix_identity_double4x4
         t.columns.3 = SIMD4(translateX, translateY, translateZ, 1)
         return t * rz * ry * rx * s
+    }
+}
+
+
+// MARK: - Axis locks and compatible decoding
+
+extension OverlayState {
+    private enum CodingKeys: String, CodingKey {
+        case tabID, tabName, tabSlug, color, opacity
+        case translateX, translateY, translateZ
+        case rotateX, rotateY, rotateZ, scale
+        case lockX, lockY, lockZ
+    }
+
+    init(from decoder: Decoder) throws {
+        let c = try decoder.container(keyedBy: CodingKeys.self)
+        self.init(
+            tabID: try c.decode(UUID.self, forKey: .tabID),
+            tabName: try c.decode(String.self, forKey: .tabName),
+            tabSlug: try c.decode(String.self, forKey: .tabSlug)
+        )
+        color = try c.decodeIfPresent(String.self, forKey: .color) ?? "orange"
+        opacity = try c.decodeIfPresent(Double.self, forKey: .opacity) ?? 0.68
+        translateX = try c.decodeIfPresent(Double.self, forKey: .translateX) ?? 0
+        translateY = try c.decodeIfPresent(Double.self, forKey: .translateY) ?? 0
+        translateZ = try c.decodeIfPresent(Double.self, forKey: .translateZ) ?? 0
+        rotateX = try c.decodeIfPresent(Double.self, forKey: .rotateX) ?? 0
+        rotateY = try c.decodeIfPresent(Double.self, forKey: .rotateY) ?? 0
+        rotateZ = try c.decodeIfPresent(Double.self, forKey: .rotateZ) ?? 0
+        scale = try c.decodeIfPresent(Double.self, forKey: .scale) ?? 1
+        lockX = try c.decodeIfPresent(Bool.self, forKey: .lockX) ?? false
+        lockY = try c.decodeIfPresent(Bool.self, forKey: .lockY) ?? false
+        lockZ = try c.decodeIfPresent(Bool.self, forKey: .lockZ) ?? false
+    }
+
+    /// With X and Y locked, vertical mouse movement and Up/Down arrows move Z.
+    var usesZForVerticalMovement: Bool { lockX && lockY && !lockZ }
+
+    /// Shared clamping for mouse drags, keyboard nudges, steppers, and IPC.
+    func clampedDelta(dx: Double = 0, dy: Double = 0, dz: Double = 0) -> SIMD3<Double> {
+        SIMD3<Double>(lockX ? 0 : dx, lockY ? 0 : dy, lockZ ? 0 : dz)
+    }
+
+    mutating func applyNudge(dx: Double = 0, dy: Double = 0, dz: Double = 0) {
+        let d = clampedDelta(dx: dx, dy: dy, dz: dz)
+        if !lockX { translateX += d.x }
+        if !lockY { translateY += d.y }
+        if !lockZ { translateZ += d.z }
     }
 }
 

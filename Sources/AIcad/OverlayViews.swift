@@ -89,9 +89,22 @@ struct OverlayPlacementBar: View {
                     .foregroundStyle(.secondary)
             }
             HStack(spacing: 8) {
-                stepper("X", value: overlay.translateX, step: 1) { d in store.nudgeOverlay(dx: d) }
-                stepper("Y", value: overlay.translateY, step: 1) { d in store.nudgeOverlay(dy: d) }
-                stepper("Z", value: overlay.translateZ, step: 1) { d in store.nudgeOverlay(dz: d) }
+                Text("Lock axes:")
+                    .font(.caption.weight(.semibold))
+                lockPill("X", keyPath: \.lockX)
+                lockPill("Y", keyPath: \.lockY)
+                lockPill("Z", keyPath: \.lockZ)
+                Spacer(minLength: 8)
+                Text("←↑↓→ nudge 1mm · ⇧ 5mm · ⌃/⌘ 0.1mm · ⌥↑↓ Z")
+                    .font(.caption)
+                    .foregroundStyle(.secondary)
+                    .lineLimit(1)
+                    .help("Left/Right = X, Up/Down = Y. Hold Option with Up/Down, or use Page Up/Page Down, to move Z. Lock X and Y to move vertically along Z.")
+            }
+            HStack(spacing: 8) {
+                stepper("X", value: overlay.translateX, step: 1, locked: overlay.lockX) { d in store.nudgeOverlay(dx: d) }
+                stepper("Y", value: overlay.translateY, step: 1, locked: overlay.lockY) { d in store.nudgeOverlay(dy: d) }
+                stepper("Z", value: overlay.translateZ, step: 1, locked: overlay.lockZ) { d in store.nudgeOverlay(dz: d) }
                 stepper("RotZ", value: overlay.rotateZ, step: 5) { d in store.updateOverlay { $0.rotateZ += d } }
                 stepper("RotX", value: overlay.rotateX, step: 5) { d in store.updateOverlay { $0.rotateX += d } }
                 stepper("RotY", value: overlay.rotateY, step: 5) { d in store.updateOverlay { $0.rotateY += d } }
@@ -128,16 +141,42 @@ struct OverlayPlacementBar: View {
         .padding(.horizontal, 12)
     }
 
-    private func stepper(_ label: String, value: Double, step: Double, change: @escaping (Double) -> Void) -> some View {
+    private func lockPill(_ axis: String, keyPath: WritableKeyPath<OverlayState, Bool>) -> some View {
+        let locked = overlay[keyPath: keyPath]
+        return Button {
+            store.updateOverlay { $0[keyPath: keyPath].toggle() }
+            AIcadSCNView.focusOverlayViewport()
+        } label: {
+            HStack(spacing: 4) {
+                Image(systemName: locked ? "lock.fill" : "lock.open")
+                Text(axis)
+            }
+            .font(.caption.weight(.semibold))
+            .padding(.horizontal, 10)
+            .padding(.vertical, 3)
+            .foregroundStyle(locked ? Color.white : Color.primary)
+            .background(locked ? Color.orange : Color.secondary.opacity(0.15), in: Capsule())
+            .overlay(Capsule().stroke(locked ? Color.orange : Color.secondary.opacity(0.35), lineWidth: 1))
+        }
+        .buttonStyle(.plain)
+        .help(locked ? axis + " is locked. Click to unlock." : "Lock movement along " + axis)
+        .accessibilityLabel(axis + " axis lock")
+        .accessibilityValue(locked ? "Locked" : "Unlocked")
+    }
+
+    private func stepper(_ label: String, value: Double, step: Double, locked: Bool = false, change: @escaping (Double) -> Void) -> some View {
         HStack(spacing: 2) {
             Text(label)
                 .font(.caption.weight(.semibold))
             Text(String(format: label == "Scale" ? "%.2f" : "%.1f", value))
                 .font(.system(.caption, design: .monospaced))
                 .frame(minWidth: 38, alignment: .trailing)
-            Stepper("", onIncrement: { change(step) }, onDecrement: { change(-step) })
+            Stepper("", onIncrement: { if !locked { change(step) } }, onDecrement: { if !locked { change(-step) } })
                 .labelsHidden()
                 .controlSize(.mini)
+                .disabled(locked)
         }
+        .opacity(locked ? 0.5 : 1)
+        .help(locked ? label + " is locked. Unlock it to move along this axis." : "Adjust " + label)
     }
 }

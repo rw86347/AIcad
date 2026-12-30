@@ -265,6 +265,8 @@ enum IPCRouter {
             return await pinCancelPending()
         case ("POST", "/overlay"):
             return await overlaySet(request)
+        case ("POST", "/overlay/nudge"):
+            return await overlayNudge(request)
         case ("POST", "/overlay/clear"):
             return await overlayClear()
         case ("POST", "/overlay/send"):
@@ -446,13 +448,14 @@ enum IPCRouter {
         guard let store = await MainActor.run(body: { store() }) else {
             return .error("AIcad store is not ready", status: 500)
         }
+        let pinColor = color
         if pending {
             // Place a live pending dot without committing it, like a mouse click in laser dot mode.
             return await MainActor.run {
-                if let color { store.laserColor = color }
+                if let pinColor { store.laserColor = pinColor }
                 if store.pendingPin == nil, let label, !label.isEmpty { store.pendingPinLabel = label }
                 if !store.isPinModeActive { store.pinPlacementMode = true }
-                store.setPendingPin(openSCAD: SIMD3(x, y, z), normal: SIMD3(nx, ny, nz), label: label, color: color)
+                store.setPendingPin(openSCAD: SIMD3(x, y, z), normal: SIMD3(nx, ny, nz), label: label, color: pinColor)
                 var obj = statusObject(store)
                 obj["pending"] = true
                 return .json(obj)
@@ -476,6 +479,7 @@ enum IPCRouter {
             "translateX": o.translateX, "translateY": o.translateY, "translateZ": o.translateZ,
             "rotateX": o.rotateX, "rotateY": o.rotateY, "rotateZ": o.rotateZ,
             "scale": o.scale,
+            "lockX": o.lockX, "lockY": o.lockY, "lockZ": o.lockZ,
             "transform": o.transformText,
             "call": o.callText
         ]
@@ -518,14 +522,52 @@ enum IPCRouter {
         let rotate = vector3(body["rotate"])
         let scale = number(body["scale"])
         let move = body["moveMode"] as? Bool
+        var locks: [String: Bool] = [:]
+        for name in ["lockX", "lockY", "lockZ"] {
+            guard let value = body[name], !(value is NSNull) else { continue }
+            guard let n = value as? NSNumber, CFGetTypeID(n) == CFBooleanGetTypeID() else {
+                return .error(name + " must be a boolean", status: 400)
+            }
+            locks[name] = n.boolValue
+        }
+        let lockX = locks["lockX"], lockY = locks["lockY"], lockZ = locks["lockZ"]
         guard let store = await MainActor.run(body: { store() }) else { return .error("AIcad store is not ready", status: 500) }
         let ok = await store.activateOverlay(tabKey: key, color: color, opacity: opacity, translate: translate, rotate: rotate, scale: scale)
         return await MainActor.run {
             if ok, let move { store.moveOverlayMode = move }
+            if ok, lockX != nil || lockY != nil || lockZ != nil {
+                store.updateOverlay { s in
+                    if let lockX { s.lockX = lockX }
+                    if let lockY { s.lockY = lockY }
+                    if let lockZ { s.lockZ = lockZ }
+                }
+            }
             var obj = statusObject(store)
             obj["ok"] = ok
             if !ok { obj["error"] = store.chatError ?? "Could not activate overlay" }
             return .json(obj, status: ok ? 200 : 422)
+        }
+    }
+
+    private static func overlayNudge(_ request: IPCRequest) async -> IPCResponse {
+        guard let body = jsonBody(request) else { return .error("Body must be JSON", status: 400) }
+        var deltas: [Double] = []
+        for name in ["dx", "dy", "dz"] {
+            guard let value = body[name], !(value is NSNull) else {
+                deltas.append(0)
+                continue
+            }
+            guard let n = value as? NSNumber, CFGetTypeID(n) != CFBooleanGetTypeID(), n.doubleValue.isFinite else {
+                return .error(name + " must be a finite number", status: 400)
+            }
+            deltas.append(n.doubleValue)
+        }
+        let d = deltas
+        return await MainActor.run {
+            guard let store = store() else { return .error("AIcad store is not ready", status: 500) }
+            guard store.overlay != nil else { return .error("No overlay is active", status: 409) }
+            store.nudgeOverlay(dx: d[0], dy: d[1], dz: d[2])
+            return .json(statusObject(store))
         }
     }
 
