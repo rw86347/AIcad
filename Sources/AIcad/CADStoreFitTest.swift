@@ -222,7 +222,7 @@ extension CADStore {
         }
     }
 
-    private func resolveFitTestInputs(
+    func resolveFitTestInputs(
         assemblyTabName: String?,
         plateTabName: String?,
         partATabName: String?,

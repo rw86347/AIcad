@@ -47,7 +47,11 @@ struct CameraInspectResult {
         let savedTransform = savedPointOfView?.transform
 
         let camera = SCNNode()
-        camera.camera = (savedPointOfView?.camera?.copy() as? SCNCamera) ?? SCNCamera()
+        let cam = (savedPointOfView?.camera?.copy() as? SCNCamera) ?? SCNCamera()
+        let rad = Double(coordinator?.modelRadius ?? 40)
+        cam.zNear = max(0.5, rad * 0.02)
+        cam.zFar = max(2000, rad * 40)
+        camera.camera = cam
         scene.rootNode.addChildNode(camera)
         positionInspection(camera, v, coordinator: coordinator)
 

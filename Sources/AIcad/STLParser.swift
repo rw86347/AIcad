@@ -376,7 +376,7 @@ enum STLParser {
                 material.specular.contents = NSColor(white: 0.35, alpha: 1)
                 material.shininess = 0.35
                 material.lightingModel = .blinn
-                material.isDoubleSided = true
+                material.isDoubleSided = false
                 materials.append(material)
             }
             let geometry = SCNGeometry(sources: [vertexSource, normalSource], elements: elements)
@@ -398,7 +398,7 @@ enum STLParser {
         material.specular.contents = NSColor(white: 0.35, alpha: 1)
         material.shininess = 0.35
         material.lightingModel = .blinn
-        material.isDoubleSided = true
+        material.isDoubleSided = false
         geometry.materials = [material]
         return geometry
     }

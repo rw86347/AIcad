@@ -246,6 +246,8 @@ struct AIcadAction: Equatable {
     var yawDeg: Double? = nil
     var pitchDeg: Double? = nil
     var zoom: Double? = nil
+    /// verify_holes fields.
+    var holeIndices: [Int]? = nil
 
     // MARK: - Laser dot proposals
 
@@ -304,6 +306,8 @@ struct AIcadAction: Equatable {
             return text
         case "camera_inspect":
             return "Captured inspection views."
+        case "verify_holes":
+            return "Starting per-hole confirmation, daylight ray test, and 3D bolt insertion verification."
         case "run_fit_test":
             return "Running the automated CAD Fit-Test Suite (Datum A flush faces, Datum B coaxial centering, Datum C virtual bolt & nut clearance)."
         case "create_tab":
@@ -488,6 +492,7 @@ enum AIcadActionParser {
             if let vs = json["views"] as? [Any] { parsed.views = vs.compactMap { ($0 as? String) ?? (($0 as? [String: Any])?["view"] as? String) } }
             parsed.view = AIcadAction.cleaned(json["view"] as? String)
             parsed.yawDeg = AIcadAction.number(json["yawDeg"]) ?? AIcadAction.number(json["yaw"])
+            if let hi = json["holeIndices"] as? [Any] { parsed.holeIndices = hi.compactMap { ($0 as? Int) ?? (($0 as? NSNumber)?.intValue) } }
             parsed.pitchDeg = AIcadAction.number(json["pitchDeg"]) ?? AIcadAction.number(json["pitch"])
             parsed.zoom = AIcadAction.number(json["zoom"]) ?? AIcadAction.number(json["zoomFactor"])
             if parsed.action == "create_tab" {

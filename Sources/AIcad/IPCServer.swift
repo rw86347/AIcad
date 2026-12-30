@@ -289,6 +289,12 @@ enum IPCRouter {
             return await fitTestEndpoint(request)
         case ("POST", "/camera/inspect"), ("GET", "/camera/inspect"):
             return await cameraInspectEndpoint(request)
+        case ("POST", "/holes/wizard/start"):
+            return await holesWizardStartEndpoint(request)
+        case ("POST", "/holes/wizard/answer"):
+            return await holesWizardAnswerEndpoint(request)
+        case ("POST", "/holes/verify"):
+            return await holesVerifyEndpoint(request)
         case ("GET", "/tabs"):
             return await listTabs()
         case ("POST", "/tabs"):
@@ -779,6 +785,113 @@ enum IPCRouter {
             return .error("No Assembly tab combining an adapter plate and 2 parts was found (or meshes failed to render).", status: 400)
         }
         return .json(report.jsonObject())
+    }
+
+
+    private static func holesWizardStartEndpoint(_ request: IPCRequest) async -> IPCResponse {
+        guard let store = await MainActor.run(body: { CADStore.shared }) else {
+            return .error("AIcad store is not ready", status: 503)
+        }
+        let body = jsonBody(request) ?? [:]
+        let assembly = body["assembly"] as? String
+        let plate = body["plate"] as? String
+        let partA = body["partA"] as? String
+        let partB = body["partB"] as? String
+        let wizard: HoleWizardState? = await MainActor.run {
+            Task {
+                await store.startHoleWizard(
+                    assemblyTabName: assembly,
+                    plateTabName: plate,
+                    partATabName: partA,
+                    partBTabName: partB
+                )
+            }
+        }.value
+        guard let wizard else {
+            return .error("Could not start hole wizard (no Assembly tab with adapter plate and 2 parts, or no holes detected).", status: 400)
+        }
+        var obj: [String: Any] = [
+            "ok": true,
+            "totalHoles": wizard.totalHoles,
+            "holes": wizard.context.holes.map { $0.jsonObject() }
+        ]
+        if let current = wizard.currentHole {
+            obj["currentHole"] = current.jsonObject()
+        }
+        return .json(obj)
+    }
+
+    private static func holesWizardAnswerEndpoint(_ request: IPCRequest) async -> IPCResponse {
+        guard let store = await MainActor.run(body: { CADStore.shared }) else {
+            return .error("AIcad store is not ready", status: 503)
+        }
+        let body = jsonBody(request) ?? [:]
+        let important = body["important"] as? Bool
+        let holeIndex = body["holeIndex"] as? Int
+        let allImportant = (body["allImportant"] as? Bool) ?? false
+        let process = body["process"] as? String
+        let outcome: (wizard: HoleWizardState?, report: HoleVerificationReport?) = await MainActor.run {
+            Task {
+                await store.answerHoleWizard(
+                    important: important,
+                    holeIndex: holeIndex,
+                    allImportant: allImportant,
+                    process: process
+                )
+            }
+        }.value
+        if let report = outcome.report {
+            var obj = report.jsonObject()
+            obj["ok"] = true
+            obj["complete"] = true
+            return .json(obj)
+        }
+        if let wizard = outcome.wizard {
+            var obj: [String: Any] = [
+                "ok": true,
+                "complete": false,
+                "totalHoles": wizard.totalHoles,
+                "answeredCount": wizard.decisions.count
+            ]
+            if let current = wizard.currentHole {
+                obj["currentHole"] = current.jsonObject()
+            }
+            return .json(obj)
+        }
+        return .json(["ok": true, "complete": true, "confirmedCount": 0])
+    }
+
+    private static func holesVerifyEndpoint(_ request: IPCRequest) async -> IPCResponse {
+        guard let store = await MainActor.run(body: { CADStore.shared }) else {
+            return .error("AIcad store is not ready", status: 503)
+        }
+        let body = jsonBody(request) ?? [:]
+        let holeIndices = (body["holeIndices"] as? [Any])?.compactMap { ($0 as? Int) ?? (($0 as? NSNumber)?.intValue) }
+        let process = body["process"] as? String
+        let postToChat = (body["postToChat"] as? Bool) ?? true
+        let assembly = body["assembly"] as? String
+        let plate = body["plate"] as? String
+        let partA = body["partA"] as? String
+        let partB = body["partB"] as? String
+        let report: HoleVerificationReport? = await MainActor.run {
+            Task {
+                await store.verifyHoles(
+                    holeIndices: holeIndices,
+                    process: process,
+                    postToChat: postToChat,
+                    assemblyTabName: assembly,
+                    plateTabName: plate,
+                    partATabName: partA,
+                    partBTabName: partB
+                )
+            }
+        }.value
+        guard let report else {
+            return .error("Could not verify holes (no Assembly tab with adapter plate and 2 parts, or no holes detected).", status: 400)
+        }
+        var obj = report.jsonObject()
+        obj["ok"] = true
+        return .json(obj)
     }
 
     private static func cameraInspectEndpoint(_ request: IPCRequest) async -> IPCResponse {

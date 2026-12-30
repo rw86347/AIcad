@@ -32,6 +32,9 @@ struct Viewport3DView: View {
                 if let overlay = store.overlay {
                     OverlayPlacementBar(overlay: overlay)
                 }
+                if let wizard = store.holeWizard, let hole = wizard.currentHole {
+                    holeWizardBanner(wizard: wizard, hole: hole)
+                }
                 if store.isPinModeActive {
                     pendingPinBanner
                 }
@@ -56,6 +59,47 @@ struct Viewport3DView: View {
         }
     }
 
+
+    private func holeWizardBanner(wizard: HoleWizardState, hole: DetectedHole) -> some View {
+        HStack(spacing: 10) {
+            Image(systemName: "scope")
+                .foregroundStyle(.cyan)
+                .font(.title3)
+            VStack(alignment: .leading, spacing: 2) {
+                Text("Hole #\(hole.index) of \(wizard.totalHoles) — \(hole.partName) ⌀\(String(format: "%.1f", hole.partHoleDiameterMm)) mm at (\(String(format: "%.2f", hole.center2D.x)), \(String(format: "%.2f", hole.center2D.y)))")
+                    .font(.callout.weight(.semibold))
+                Text("Is this an important hole? (\(hole.fastener.name) · \(hole.isTappedInPlate ? "tapped" : "through-bolt"))")
+                    .font(.caption)
+                    .foregroundStyle(.secondary)
+            }
+            Button("Yes") {
+                Task { await store.answerHoleWizard(important: true) }
+            }
+            .controlSize(.small)
+            .buttonStyle(.borderedProminent)
+            .tint(.green)
+            Button("No") {
+                Task { await store.answerHoleWizard(important: false) }
+            }
+            .controlSize(.small)
+            .buttonStyle(.bordered)
+            Button("Yes to All") {
+                Task { await store.answerHoleWizard(allImportant: true) }
+            }
+            .controlSize(.small)
+            .buttonStyle(.borderless)
+            .help("Mark all remaining holes as important and run Light + Bolt tests")
+            Button("Cancel") {
+                store.cancelHoleWizard()
+            }
+            .controlSize(.small)
+            .buttonStyle(.borderless)
+        }
+        .padding(.horizontal, 14)
+        .padding(.vertical, 10)
+        .background(.regularMaterial, in: Capsule())
+        .overlay(Capsule().stroke(Color.cyan.opacity(0.8), lineWidth: 2))
+    }
 
     private var pendingPinBanner: some View {
         HStack(spacing: 10) {
@@ -251,8 +295,8 @@ struct SceneKitContainer: NSViewRepresentable {
         func installCamera(in view: SCNView) {
             let camera = SCNCamera()
             camera.fieldOfView = 45
-            camera.zNear = 0.1
-            camera.zFar = 10000
+            camera.zNear = max(0.5, Double(modelRadius) * 0.02)
+            camera.zFar = max(2000, Double(modelRadius) * 40)
             camera.wantsHDR = false
             cameraNode.camera = camera
             cameraNode.name = "aicadCamera"
@@ -276,6 +320,8 @@ struct SceneKitContainer: NSViewRepresentable {
             let sy = mesh.bounds.sizeY
             let sz = mesh.bounds.sizeZ
             modelRadius = max(10, sqrt(sx * sx + sy * sy + sz * sz) / 2)
+            cameraNode.camera?.zNear = max(0.5, Double(modelRadius) * 0.02)
+            cameraNode.camera?.zFar = max(2000, Double(modelRadius) * 40)
             applyWireframe()
         }
 

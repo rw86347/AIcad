@@ -185,6 +185,14 @@ enum GrokService {
       {"action":"camera_inspect","views":["top","bottom","seam_closeup","iso"]}
       ```
       A single view is {"action":"camera_inspect","view":"top"}; custom angles accept "yawDeg", "pitchDeg", and "zoom". You may pass "process":"wire_edm" to run_fit_test.
+    - Per-Hole Confirmation + Daylight Ray Test + 3D Bolt Insertion Proof (verify_holes):
+      * Before declaring any mating adapter plate complete, run verify_holes so the user can confirm each detected hole ([Yes]/[No]), shine a 61-ray daylight bundle straight through every important hole, slide a 3D virtual bolt along its full insertion path to seated depth, and produce per-hole Metal close-up proof images:
+        ```aicad-action
+        {"action":"verify_holes"}
+        ```
+        (Or pass explicit confirmed indices: {"action":"verify_holes","holeIndices":[1,2,3],"process":"wire_edm"}.)
+    - OpenSCAD Coplanar Z-Fighting Prevention (eps overshoot):
+      * Every difference() cut (bolt holes, center bores, slots, pockets, notches) MUST overshoot BOTH faces by eps = 0.05 to 0.1 mm (e.g. translate([x, y, -eps]) cylinder(d = d, h = thickness + 2*eps)) so OpenSCAD never leaves zero-thickness coplanar skins or z-fighting artifacts on cut faces.
 
     Apply these best practices to EVERY interaction.
 

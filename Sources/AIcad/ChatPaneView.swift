@@ -102,6 +102,22 @@ struct ChatPaneView: View {
                 .controlSize(.small)
                 .disabled(store.tabs.count < 3)
                 .help("Run the GD&T Datum A/B/C Fit-Test Suite (flush mating, coaxial centering, virtual bolts & steel webs)")
+                Button {
+                    store.startHoleWizardFromUI()
+                } label: {
+                    if let hv = store.lastHoleVerification {
+                        HStack(spacing: 4) {
+                            Image(systemName: hv.overallPass ? "light.max" : "exclamationmark.circle.fill")
+                                .foregroundStyle(hv.overallPass ? .green : .red)
+                            Text("Holes \(hv.passCount)/\(hv.results.count)")
+                        }
+                    } else {
+                        Text("Verify Holes")
+                    }
+                }
+                .controlSize(.small)
+                .disabled(store.tabs.count < 3)
+                .help("Step through each detected hole [Yes]/[No], run Daylight Ray + 3D Bolt Insertion tests, and render close-up proof images")
             }
         }
         .padding(.horizontal, 14)

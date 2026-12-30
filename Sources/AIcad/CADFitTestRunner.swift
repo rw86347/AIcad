@@ -565,7 +565,7 @@ enum CADFitTestRunner {
     static let boltAlignmentLimitMm: Double = 0.10
     static let boreClearanceMinMm: Double = 0.05
 
-    struct PlateFrame {
+    struct PlateFrame: Sendable {
         var axis: SIMD3<Double>
         var u: SIMD3<Double>
         var v: SIMD3<Double>
@@ -921,7 +921,7 @@ enum CADFitTestRunner {
 
     // MARK: - Geometry Helpers
 
-    private static func detectPlateFrame(tris: [MeshContactAnalyzer.Tri]) -> PlateFrame {
+    static func detectPlateFrame(tris: [MeshContactAnalyzer.Tri]) -> PlateFrame {
         var areaAxis = SIMD3<Double>(0, 0, 0)
         for t in tris {
             let a = t.area
@@ -953,7 +953,7 @@ enum CADFitTestRunner {
         return PlateFrame(axis: axis, u: u, v: v, wMin: wMin, wMax: wMax)
     }
 
-    private static func detectPartSide(tris: [MeshContactAnalyzer.Tri], frame: PlateFrame) -> Int {
+    static func detectPartSide(tris: [MeshContactAnalyzer.Tri], frame: PlateFrame) -> Int {
         guard !tris.isEmpty else { return 1 }
         var sumW = 0.0
         var sumArea = 0.0
@@ -966,7 +966,7 @@ enum CADFitTestRunner {
         return meanW < frame.wMid ? -1 : 1
     }
 
-    private static func matingFaceHoles(
+    static func matingFaceHoles(
         in feats: MeshFeatureSummary,
         towardPlateNormal: SIMD3<Double>,
         plateFaceW: Double,
@@ -991,7 +991,7 @@ enum CADFitTestRunner {
         return best.holes
     }
 
-    private static func deduplicatePlateFeatures(_ features: [MeshCircularFeature], isBore: Bool, frame: PlateFrame) -> [PlateHole2D] {
+    static func deduplicatePlateFeatures(_ features: [MeshCircularFeature], isBore: Bool, frame: PlateFrame) -> [PlateHole2D] {
         var out: [PlateHole2D] = []
         let axial = features.filter { abs(simd_dot($0.faceNormal, frame.axis)) >= 0.90 }
         for f in axial {

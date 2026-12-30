@@ -78,11 +78,14 @@ final class CADStore: ObservableObject {
     var lastInspectionPNG: Data?
     var lastInspectionPath: String?
     @Published var isRunningFitTest = false
+    @Published var holeWizard: HoleWizardState?
+    @Published var lastHoleVerification: HoleVerificationReport?
+    @Published var isRunningHoleVerification = false
 
     private var grokTask: Task<GrokReply, Error>?
     var cancelRequested = false
 
-    var isBusy: Bool { isSending || isRendering || isRunningFitTest }
+    var isBusy: Bool { isSending || isRendering || isRunningFitTest || isRunningHoleVerification }
 
     let settings = AppSettings.shared
 
@@ -465,6 +468,9 @@ final class CADStore: ObservableObject {
                 if !cancelRequested, let cam = AIcadActionParser.parse(from: reply.text).first(where: { $0.action == "camera_inspect" }) {
                     handleCameraInspect(cam)
                 }
+                if !cancelRequested, let vh = AIcadActionParser.parse(from: reply.text).first(where: { $0.action == "verify_holes" }) {
+                    await handleVerifyHolesAction(vh)
+                }
                 if !cancelRequested {
                     await runAutoFitTestLoop(maxPasses: 2)
                 }
@@ -524,6 +530,9 @@ final class CADStore: ObservableObject {
                 }
                 if let cam = actions.first(where: { $0.action == "camera_inspect" }), !cancelRequested {
                     handleCameraInspect(cam)
+                }
+                if let vh = actions.first(where: { $0.action == "verify_holes" }), !cancelRequested {
+                    await handleVerifyHolesAction(vh)
                 }
                 if wantsPlacedPin && wantsOverlay {
                     moveOverlayMode = false
