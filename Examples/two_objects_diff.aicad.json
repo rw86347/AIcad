@@ -1,0 +1,126 @@
+{
+  "history" : [
+    {
+      "id" : "A989F11B-C8B9-449B-8BCB-9058F671D33F",
+      "importedAsset" : {
+        "fileName" : "organic_bezier_vase.stl",
+        "originalFormat" : "stl",
+        "originalName" : "organic_bezier_vase.stl",
+        "rawMaxX" : 42.5,
+        "rawMaxY" : 42.5,
+        "rawMaxZ" : 143.12962341308594,
+        "rawMinX" : -42.5,
+        "rawMinY" : -42.5,
+        "rawMinZ" : 0,
+        "triangleCount" : 39424
+      },
+      "messageCount" : 1,
+      "pins" : [
+
+      ],
+      "scadCode" : "\/\/ Imported base object: organic_bezier_vase.stl (85.00 x 85.00 x 143.13 mm)\n\/\/ Normalized: centered on X\/Y, resting flat on Z = 0.\n\/\/ Normalized bounds: X: [-42.50, 42.50], Y: [-42.50, 42.50], Z: [0, 143.13]\nmodule imported_part() {\n    translate([0, 0, 0])\n        import(\"assets\/organic_bezier_vase.stl\", convexity = 10);\n}\n\ndifference() {\n    union() {\n        imported_part();\n        \/\/ Additions go here\n    }\n    \/\/ Subtractions go here\n}\n",
+      "summary" : "Imported organic_bezier_vase.stl",
+      "timestamp" : "reference:820288942.865134"
+    },
+    {
+      "id" : "D1186CA8-9698-4059-9EB9-AF1228E7112A",
+      "importedAsset" : {
+        "fileName" : "organic_bezier_vase.stl",
+        "originalFormat" : "stl",
+        "originalName" : "organic_bezier_vase.stl",
+        "rawMaxX" : 42.5,
+        "rawMaxY" : 42.5,
+        "rawMaxZ" : 143.12962341308594,
+        "rawMinX" : -42.5,
+        "rawMinY" : -42.5,
+        "rawMinZ" : 0,
+        "triangleCount" : 39424
+      },
+      "messageCount" : 1,
+      "pins" : [
+
+      ],
+      "scadCode" : "\/\/ Two imported meshes: the Bézier vase minus the Cow mesh.\ndifference() {\n    import(\"assets\/organic_bezier_vase.stl\", convexity = 10);\n    translate([5, -28, 55])\n        scale(4.5)\n            rotate([0, 0, -90])\n                rotate([90, 0, 0])\n                    translate([-0.7761, 0.4387, 1.7014])\n                        import(\"assets\/online_cow.stl\", convexity = 10);\n}\n",
+      "summary" : "Manual code edit",
+      "timestamp" : "reference:820288943.171494"
+    },
+    {
+      "id" : "91AE0152-F2FC-4425-88D0-0D86478CA3EC",
+      "importedAsset" : {
+        "fileName" : "organic_bezier_vase.stl",
+        "originalFormat" : "stl",
+        "originalName" : "organic_bezier_vase.stl",
+        "rawMaxX" : 42.5,
+        "rawMaxY" : 42.5,
+        "rawMaxZ" : 143.12962341308594,
+        "rawMinX" : -42.5,
+        "rawMinY" : -42.5,
+        "rawMinZ" : 0,
+        "triangleCount" : 39424
+      },
+      "messageCount" : 1,
+      "pins" : [
+
+      ],
+      "scadCode" : "\/\/ Two imported meshes: the Bézier vase minus the Cow mesh.\n\/\/ The cutter is extended along Y to cut the cow silhouette through the front wall only.\ndifference() {\n    import(\"assets\/organic_bezier_vase.stl\", convexity = 10);\n    translate([0, -27, 32])\n        scale([4.5, 14, 4.5])\n            translate([0, 1.701405, 3.198378])\n                rotate([90, 0, 0])\n                    translate([-0.776126, 0.438658, 1.701405])\n                        import(\"assets\/online_cow.stl\", convexity = 10);\n}\n",
+      "summary" : "Manual code edit",
+      "timestamp" : "reference:820288965.698569"
+    },
+    {
+      "id" : "602A72A1-12A4-49DB-9CBC-54B0E86A4C97",
+      "importedAsset" : {
+        "fileName" : "organic_bezier_vase.stl",
+        "originalFormat" : "stl",
+        "originalName" : "organic_bezier_vase.stl",
+        "rawMaxX" : 42.5,
+        "rawMaxY" : 42.5,
+        "rawMaxZ" : 143.12962341308594,
+        "rawMinX" : -42.5,
+        "rawMinY" : -42.5,
+        "rawMinZ" : 0,
+        "triangleCount" : 39424
+      },
+      "messageCount" : 1,
+      "pins" : [
+
+      ],
+      "scadCode" : "\/\/ Two imported meshes: the Bézier vase minus the online rocker-arm mesh.\ndifference() {\n    import(\"assets\/organic_bezier_vase.stl\", convexity = 10);\n    translate([30, -25, 115])\n        scale([220, 220, 110])\n            import(\"assets\/online_rocker_arm.stl\", convexity = 10);\n}\n",
+      "summary" : "Manual code edit",
+      "timestamp" : "reference:820288999.794132"
+    }
+  ],
+  "historyIndex" : 3,
+  "importedAsset" : {
+    "fileName" : "organic_bezier_vase.stl",
+    "originalFormat" : "stl",
+    "originalName" : "organic_bezier_vase.stl",
+    "rawMaxX" : 42.5,
+    "rawMaxY" : 42.5,
+    "rawMaxZ" : 143.12962341308594,
+    "rawMinX" : -42.5,
+    "rawMinY" : -42.5,
+    "rawMinZ" : 0,
+    "triangleCount" : 39424
+  },
+  "messages" : [
+    {
+      "appliedCode" : false,
+      "date" : "reference:820288942.023195",
+      "id" : "68424C2A-C009-41B9-ACC0-2608ED3E4FE3",
+      "isError" : false,
+      "role" : "assistant",
+      "text" : "Imported organic_bezier_vase.stl (85.00 x 85.00 x 143.13 mm, 39424 triangles). It is centered on X\/Y and rests on Z = 0. Normalized bounds: X: [-42.50, 42.50], Y: [-42.50, 42.50], Z: [0, 143.13]. Tell me what to add or subtract."
+    }
+  ],
+  "model" : "grok-4.20-0309-reasoning",
+  "pins" : [
+
+  ],
+  "savedAt" : "reference:820289009.831301",
+  "scadFileName" : "two_objects_diff.scad",
+  "sizeX" : 85,
+  "sizeY" : 85,
+  "sizeZ" : 143.12962341308594,
+  "triangleCount" : 37454,
+  "version" : 2
+}

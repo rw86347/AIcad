@@ -1,0 +1,452 @@
+import SwiftUI
+import SceneKit
+import AppKit
+
+struct Viewport3DView: View {
+    @EnvironmentObject var store: CADStore
+
+    var body: some View {
+        ZStack(alignment: .topLeading) {
+            SceneKitContainer(store: store)
+                .background(Color(nsColor: NSColor(calibratedWhite: 0.12, alpha: 1)))
+
+            if store.mesh == nil {
+                VStack(spacing: 8) {
+                    Image(systemName: "cube.transparent")
+                        .font(.system(size: 42, weight: .light))
+                        .foregroundStyle(.secondary)
+                    Text("3D preview")
+                        .font(.title3.weight(.semibold))
+                    Text("Describe a part in the chat, or open a .scad file.")
+                        .font(.callout)
+                        .foregroundStyle(.secondary)
+                }
+                .frame(maxWidth: .infinity, maxHeight: .infinity)
+                .allowsHitTesting(false)
+            }
+
+            hud
+                .padding(12)
+
+            if store.isBusy {
+                VStack {
+                    Spacer()
+                    ActivityPill(compact: false)
+                        .padding(.bottom, 18)
+                }
+                .frame(maxWidth: .infinity, maxHeight: .infinity)
+            }
+
+            if store.pinPlacementMode || store.awaitingPin {
+                VStack {
+                    Spacer()
+                    HStack(spacing: 10) {
+                        Circle()
+                            .fill(LaserColor.swiftUI(store.laserColor))
+                            .frame(width: 14, height: 14)
+                            .shadow(color: LaserColor.swiftUI(store.laserColor), radius: 5)
+                        Text("Place \(LaserColor.title(store.laserColor)) Laser Dot: \(store.pinPrompt ?? "Click on the 3D model.")")
+                            .font(.callout.weight(.semibold))
+                        Button("Cancel") { store.cancelPinMode() }
+                            .controlSize(.small)
+                    }
+                    .padding(.horizontal, 14)
+                    .padding(.vertical, 10)
+                    .background(.regularMaterial, in: Capsule())
+                    .overlay(Capsule().stroke(LaserColor.swiftUI(store.laserColor), lineWidth: 2))
+                    .padding(.bottom, 68)
+                }
+                .frame(maxWidth: .infinity, maxHeight: .infinity)
+            }
+        }
+        .onDrop(of: [.fileURL], isTargeted: nil) { providers in
+            guard let provider = providers.first else { return false }
+            _ = provider.loadObject(ofClass: URL.self) { url, _ in
+                guard let url else { return }
+                Task { @MainActor in
+                    await store.importModel(from: url)
+                }
+            }
+            return true
+        }
+    }
+
+    private var hud: some View {
+        VStack(alignment: .leading, spacing: 8) {
+            HStack(spacing: 8) {
+                Button {
+                    store.resetCamera()
+                } label: {
+                    Label("Reset View", systemImage: "arrow.counterclockwise")
+                }
+                Button {
+                    store.wireframe.toggle()
+                } label: {
+                    Label(store.wireframe ? "Solid" : "Wireframe", systemImage: store.wireframe ? "cube.fill" : "cube")
+                }
+                Button {
+                    store.exportSTL()
+                } label: {
+                    Label("Export STL", systemImage: "square.and.arrow.up")
+                }
+                .disabled(!store.canExport)
+                Button {
+                    store.beginManualPinMode()
+                } label: {
+                    Label("Laser Dot", systemImage: "smallcircle.filled.circle")
+                }
+                .tint(store.pinPlacementMode ? LaserColor.swiftUI(store.laserColor) : nil)
+                .help("Place a laser dot on the model")
+                LaserColorMenu()
+                Button {
+                    store.clearPins()
+                } label: {
+                    Label("Clear Dots", systemImage: "xmark.circle")
+                }
+                .disabled(store.pins.isEmpty)
+            }
+            .buttonStyle(.bordered)
+            .controlSize(.small)
+
+            if let stats = store.stats {
+                VStack(alignment: .leading, spacing: 2) {
+                    Text(stats.dimensionsText)
+                        .font(.system(.caption, design: .monospaced).weight(.semibold))
+                    Text("\(stats.triangleCount) triangles · \(stats.durationText) · \(stats.format) STL")
+                        .font(.caption)
+                        .foregroundStyle(.secondary)
+                }
+                .padding(.horizontal, 8)
+                .padding(.vertical, 6)
+                .background(.ultraThinMaterial, in: RoundedRectangle(cornerRadius: 8))
+            }
+
+
+        }
+    }
+}
+
+struct SceneKitContainer: NSViewRepresentable {
+    @ObservedObject var store: CADStore
+
+    func makeCoordinator() -> Coordinator {
+        Coordinator()
+    }
+
+    func makeNSView(context: Context) -> SCNView {
+        let view = AIcadSCNView()
+        view.scene = context.coordinator.makeScene()
+        view.allowsCameraControl = true
+        view.autoenablesDefaultLighting = false
+        view.backgroundColor = NSColor(calibratedRed: 0.11, green: 0.12, blue: 0.14, alpha: 1)
+        view.antialiasingMode = .multisampling4X
+        view.rendersContinuously = false
+        context.coordinator.view = view
+        view.store = store
+        view.registerForDraggedTypes([.fileURL])
+        context.coordinator.installCamera(in: view)
+        ViewportRegistry.shared.view = view
+        ViewportRegistry.shared.coordinator = context.coordinator
+        return view
+    }
+
+    func updateNSView(_ view: SCNView, context: Context) {
+        let coordinator = context.coordinator
+        if coordinator.geometryRevision != store.geometryRevision {
+            coordinator.geometryRevision = store.geometryRevision
+            coordinator.show(mesh: store.mesh)
+            coordinator.pinRevision = -1
+        }
+        if coordinator.wireframe != store.wireframe {
+            coordinator.wireframe = store.wireframe
+            coordinator.applyWireframe()
+        }
+        if coordinator.pinRevision != store.pinRevision {
+            coordinator.pinRevision = store.pinRevision
+            coordinator.showPins(store.pins, placement: store.placement)
+        }
+        (view as? AIcadSCNView)?.store = store
+        if coordinator.cameraResetToken != store.cameraResetToken {
+            coordinator.cameraResetToken = store.cameraResetToken
+            coordinator.frameModel(in: view)
+        }
+    }
+
+    final class Coordinator {
+        weak var view: SCNView?
+        var geometryRevision = -1
+        var cameraResetToken = -1
+        var wireframe = false
+        var pinRevision = -1
+        let pinsNode = SCNNode()
+
+        let scene = SCNScene()
+        let zUpRoot = SCNNode()
+        let modelNode = SCNNode()
+        let cameraNode = SCNNode()
+        var modelRadius: Float = 40
+
+        func makeScene() -> SCNScene {
+            scene.background.contents = NSColor(calibratedRed: 0.11, green: 0.12, blue: 0.14, alpha: 1)
+
+            // OpenSCAD is Z-up. Rotate so Z points up in SceneKit's Y-up world.
+            zUpRoot.eulerAngles = SCNVector3(-CGFloat.pi / 2, 0, 0)
+            scene.rootNode.addChildNode(zUpRoot)
+
+            zUpRoot.addChildNode(makeGrid())
+            zUpRoot.addChildNode(makeAxes())
+            zUpRoot.addChildNode(modelNode)
+            pinsNode.name = "pins"
+            zUpRoot.addChildNode(pinsNode)
+
+            addLights()
+            return scene
+        }
+
+        func installCamera(in view: SCNView) {
+            let camera = SCNCamera()
+            camera.fieldOfView = 45
+            camera.zNear = 0.1
+            camera.zFar = 10000
+            camera.wantsHDR = false
+            cameraNode.camera = camera
+            cameraNode.name = "aicadCamera"
+            scene.rootNode.addChildNode(cameraNode)
+            view.pointOfView = cameraNode
+            frameModel(in: view)
+        }
+
+        func show(mesh: STLMesh?) {
+            displayedMesh = mesh
+            modelNode.childNodes.forEach { $0.removeFromParentNode() }
+            guard let mesh else {
+                modelRadius = 40
+                return
+            }
+            let geometry = STLParser.makeGeometry(from: mesh)
+            let node = SCNNode(geometry: geometry)
+            node.name = "model"
+            modelNode.addChildNode(node)
+            let sx = mesh.bounds.sizeX
+            let sy = mesh.bounds.sizeY
+            let sz = mesh.bounds.sizeZ
+            modelRadius = max(10, sqrt(sx * sx + sy * sy + sz * sz) / 2)
+            applyWireframe()
+        }
+
+
+        var displayedMesh: STLMesh?
+
+        func showPins(_ pins: [PinPoint], placement: ModelCoordinates.Placement) {
+            pinsNode.childNodes.forEach { $0.removeFromParentNode() }
+            for pin in pins {
+                pinsNode.addChildNode(LaserDotRenderer.makeNode(
+                    for: pin,
+                    placement: placement,
+                    modelRadius: modelRadius,
+                    mesh: displayedMesh
+                ))
+            }
+        }
+
+        func applyWireframe() {
+            modelNode.enumerateChildNodes { node, _ in
+                node.geometry?.materials.forEach { material in
+                    material.fillMode = self.wireframe ? .lines : .fill
+                }
+            }
+        }
+
+        func frameModel(in view: SCNView) {
+            let radius = CGFloat(modelRadius)
+            let distance = max(80, radius * 3.2)
+            // Look from front-right and above, in SceneKit coordinates (Y up).
+            let height = CGFloat(meshCenterHeight())
+            cameraNode.position = SCNVector3(distance * 0.75, distance * 0.55 + height, distance * 0.85)
+            cameraNode.look(at: SCNVector3(0, height, 0))
+            view.pointOfView = cameraNode
+            view.defaultCameraController.target = SCNVector3(0, height, 0)
+        }
+
+        /// Height of the model's vertical center, in SceneKit Y (OpenSCAD Z).
+        var modelCenterHeight: Float { meshCenterHeight() }
+
+        private func meshCenterHeight() -> Float {
+            // Model rests on Z=0, and Z maps to SceneKit Y.
+            guard let geometry = modelNode.childNodes.first?.geometry else { return 0 }
+            let (minVec, maxVec) = geometry.boundingBox
+            return Float((minVec.z + maxVec.z) / 2)
+        }
+
+        private func addLights() {
+            let ambient = SCNNode()
+            ambient.light = SCNLight()
+            ambient.light?.type = .ambient
+            ambient.light?.intensity = 350
+            ambient.light?.color = NSColor(calibratedWhite: 0.85, alpha: 1)
+            scene.rootNode.addChildNode(ambient)
+
+            let key = SCNNode()
+            key.light = SCNLight()
+            key.light?.type = .directional
+            key.light?.intensity = 900
+            key.light?.castsShadow = false
+            key.eulerAngles = SCNVector3(-0.9, 0.6, 0)
+            scene.rootNode.addChildNode(key)
+
+            let fill = SCNNode()
+            fill.light = SCNLight()
+            fill.light?.type = .omni
+            fill.light?.intensity = 450
+            fill.position = SCNVector3(-120, 80, 140)
+            scene.rootNode.addChildNode(fill)
+
+            let rim = SCNNode()
+            rim.light = SCNLight()
+            rim.light?.type = .directional
+            rim.light?.intensity = 350
+            rim.eulerAngles = SCNVector3(-0.3, -2.2, 0)
+            scene.rootNode.addChildNode(rim)
+        }
+
+        private func makeGrid() -> SCNNode {
+            let root = SCNNode()
+            root.name = "grid"
+            let extent: Float = 150
+            let minor: Float = 10
+            let major: Float = 50
+
+            var minorVerts: [SCNVector3] = []
+            var majorVerts: [SCNVector3] = []
+
+            var x = -extent
+            while x <= extent + 0.01 {
+                let isMajor = abs(x.truncatingRemainder(dividingBy: major)) < 0.01
+                let a = SCNVector3(x, -extent, 0)
+                let b = SCNVector3(x, extent, 0)
+                if isMajor {
+                    majorVerts.append(contentsOf: [a, b])
+                } else if abs(x.truncatingRemainder(dividingBy: minor)) < 0.01 {
+                    minorVerts.append(contentsOf: [a, b])
+                }
+                x += minor
+            }
+            var y = -extent
+            while y <= extent + 0.01 {
+                let isMajor = abs(y.truncatingRemainder(dividingBy: major)) < 0.01
+                let a = SCNVector3(-extent, y, 0)
+                let b = SCNVector3(extent, y, 0)
+                if isMajor {
+                    majorVerts.append(contentsOf: [a, b])
+                } else if abs(y.truncatingRemainder(dividingBy: minor)) < 0.01 {
+                    minorVerts.append(contentsOf: [a, b])
+                }
+                y += minor
+            }
+
+            root.addChildNode(lineNode(minorVerts, color: NSColor(calibratedWhite: 0.32, alpha: 1)))
+            root.addChildNode(lineNode(majorVerts, color: NSColor(calibratedWhite: 0.48, alpha: 1)))
+            return root
+        }
+
+        private func makeAxes() -> SCNNode {
+            let root = SCNNode()
+            root.name = "axes"
+            let length: Float = 60
+            root.addChildNode(lineNode([SCNVector3(0, 0, 0.05), SCNVector3(length, 0, 0.05)], color: .systemRed))
+            root.addChildNode(lineNode([SCNVector3(0, 0, 0.05), SCNVector3(0, length, 0.05)], color: .systemGreen))
+            root.addChildNode(lineNode([SCNVector3(0, 0, 0.05), SCNVector3(0, 0, length)], color: .systemBlue))
+            root.addChildNode(axisLabel("X", color: .systemRed, position: SCNVector3(length + 4, 0, 0)))
+            root.addChildNode(axisLabel("Y", color: .systemGreen, position: SCNVector3(0, length + 4, 0)))
+            root.addChildNode(axisLabel("Z", color: .systemBlue, position: SCNVector3(0, 0, length + 4)))
+            return root
+        }
+
+        private func axisLabel(_ text: String, color: NSColor, position: SCNVector3) -> SCNNode {
+            let label = SCNText(string: text, extrusionDepth: 0.2)
+            label.font = NSFont.systemFont(ofSize: 8, weight: .semibold)
+            label.flatness = 0.2
+            let material = SCNMaterial()
+            material.diffuse.contents = color
+            material.lightingModel = .constant
+            label.materials = [material]
+            let node = SCNNode(geometry: label)
+            node.position = position
+            node.scale = SCNVector3(0.8, 0.8, 0.8)
+            // Keep labels readable: billboard toward camera.
+            let billboard = SCNBillboardConstraint()
+            billboard.freeAxes = .all
+            node.constraints = [billboard]
+            return node
+        }
+
+        private func lineNode(_ vertices: [SCNVector3], color: NSColor) -> SCNNode {
+            guard !vertices.isEmpty else { return SCNNode() }
+            let source = SCNGeometrySource(vertices: vertices)
+            var indices: [Int32] = Array(0..<Int32(vertices.count))
+            let data = Data(bytes: &indices, count: indices.count * MemoryLayout<Int32>.size)
+            let element = SCNGeometryElement(
+                data: data,
+                primitiveType: .line,
+                primitiveCount: vertices.count / 2,
+                bytesPerIndex: MemoryLayout<Int32>.size
+            )
+            let geometry = SCNGeometry(sources: [source], elements: [element])
+            let material = SCNMaterial()
+            material.diffuse.contents = color
+            material.lightingModel = .constant
+            material.isDoubleSided = true
+            geometry.materials = [material]
+            return SCNNode(geometry: geometry)
+        }
+    }
+}
+
+
+/// SCNView that turns a click into an OpenSCAD pin, and accepts dropped model files.
+final class AIcadSCNView: SCNView {
+    weak var store: CADStore?
+    private var downPoint: NSPoint?
+
+    override func mouseDown(with event: NSEvent) {
+        downPoint = convert(event.locationInWindow, from: nil)
+        super.mouseDown(with: event)
+    }
+
+    override func mouseUp(with event: NSEvent) {
+        super.mouseUp(with: event)
+        let up = convert(event.locationInWindow, from: nil)
+        defer { downPoint = nil }
+        guard let downPoint, hypot(up.x - downPoint.x, up.y - downPoint.y) < 4 else { return }
+        guard let store, store.pinPlacementMode || store.awaitingPin else { return }
+        let hits = hitTest(up, options: [
+            .searchMode: SCNHitTestSearchMode.all.rawValue,
+            .ignoreHiddenNodes: true
+        ])
+        guard let hit = hits.first(where: { $0.node.name == "model" }) else { return }
+        let local = hit.localCoordinates
+        let normal = hit.localNormal
+        let placement = store.placement
+        let point = ModelCoordinates.openSCADPoint(
+            fromGeometryLocal: SIMD3(Double(local.x), Double(local.y), Double(local.z)),
+            placement: placement
+        )
+        let n = ModelCoordinates.openSCADNormal(fromGeometryLocal: SIMD3(Double(normal.x), Double(normal.y), Double(normal.z)))
+        store.handleViewportPin(openSCAD: point, normal: n)
+    }
+
+    override func draggingEntered(_ sender: NSDraggingInfo) -> NSDragOperation {
+        .copy
+    }
+
+    override func performDragOperation(_ sender: NSDraggingInfo) -> Bool {
+        guard let urls = sender.draggingPasteboard.readObjects(forClasses: [NSURL.self], options: nil) as? [URL],
+              let url = urls.first else { return false }
+        let ext = url.pathExtension.lowercased()
+        guard CADStore.importableExtensions.contains(ext) else { return false }
+        Task { @MainActor in
+            await store?.importModel(from: url)
+        }
+        return true
+    }
+}

@@ -1,0 +1,643 @@
+import Foundation
+import AppKit
+import Combine
+import UniformTypeIdentifiers
+
+@MainActor
+final class CADStore: ObservableObject {
+    @Published var project = CADProjectState()
+    @Published var messages: [ChatMessage] = []
+    @Published var draft: String = ""
+    @Published var isSending = false
+    @Published var isRendering = false
+    @Published var chatError: String?
+    @Published var compileError: String?
+    @Published var stats: RenderStats?
+    @Published var mesh: STLMesh?
+    @Published var geometryRevision = 0
+    @Published var wireframe = false
+    @Published var cameraResetToken = 0
+    @Published var showCodeDrawer = false
+    @Published var statusText = "Ready"
+    @Published var lastLog = ""
+    /// When the current Grok/OpenSCAD activity started, for the live elapsed timer.
+    @Published var activityStartDate: Date?
+    /// Human-readable label for what AIcad is doing right now.
+    @Published var activeStage: String = ""
+    /// Live reasoning tokens streamed from Grok while it thinks.
+    @Published var liveReasoning: String = ""
+    /// Live reply tokens streamed from Grok as they arrive.
+    @Published var liveReply: String = ""
+    @Published var showThinking: Bool = true
+
+    // Import, pins, confirmation, and infinite undo.
+    @Published var pins: [PinPoint] = []
+    @Published var pinRevision = 0
+    @Published var pinPlacementMode = false
+    @Published var awaitingPin = false
+    @Published var pinPrompt: String?
+    @Published var pendingPinLabel: String?
+    @Published var laserColor: String = "red"
+    /// nil means manual laser dots auto-cycle through the palette.
+    @Published var manualLaserChoice: String?
+    @Published var awaitingConfirmation = false
+    @Published var importedAsset: ImportedAssetInfo?
+    @Published var history = HistoryStack()
+    @Published var contactSheetPNG: Data?
+    /// All object tabs in this project. The live properties above mirror the active tab.
+    @Published var tabs: [ProjectTab] = []
+    @Published var activeTabID = UUID()
+    var tabRuntime: [UUID: TabRuntimeState] = [:]
+    /// Incremented whenever any tab's code changes, so tabs that reuse parts re-render.
+    var partsRevision = 0
+    var untitledDirectory: URL?
+    /// Set while undo/redo/history jumps re-render, so those renders are not recorded again.
+    var suppressHistory = false
+
+    private var grokTask: Task<GrokReply, Error>?
+    private var cancelRequested = false
+
+    var isBusy: Bool { isSending || isRendering }
+
+    let settings = AppSettings.shared
+
+    /// The live store used by the window, shared with the local IPC server.
+    static weak var shared: CADStore?
+
+    init() {
+        CADStore.shared = self
+        resetTabs()
+    }
+
+    var renderGeneration = 0
+
+    var windowTitle: String {
+        let dirty = project.isDirty ? " — Edited" : ""
+        return "AIcad — \(project.name)\(dirty)"
+    }
+
+    var canExport: Bool {
+        !project.scadCode.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty
+    }
+
+    func newProject() {
+        resetTabs()
+        project = CADProjectState()
+        messages = []
+        draft = ""
+        chatError = nil
+        compileError = nil
+        stats = nil
+        mesh = nil
+        geometryRevision += 1
+        lastLog = ""
+        statusText = "New project"
+        pins = []
+        pinRevision += 1
+        importedAsset = nil
+        contactSheetPNG = nil
+        history.reset()
+        awaitingPin = false
+        awaitingConfirmation = false
+        pinPlacementMode = false
+        pinPrompt = nil
+        untitledDirectory = nil
+    }
+
+    func openSCADFile() {
+        let panel = NSOpenPanel()
+        panel.title = "Open OpenSCAD File"
+        panel.canChooseFiles = true
+        panel.canChooseDirectories = false
+        panel.allowsMultipleSelection = false
+        panel.allowedContentTypes = scadTypes()
+        panel.allowsOtherFileTypes = true
+        if let json = UTType(filenameExtension: "json") {
+            panel.allowedContentTypes = scadTypes() + [json]
+        }
+        guard panel.runModal() == .OK, let url = panel.url else { return }
+        openFile(at: url)
+    }
+
+    /// Opens a .scad file, or a .aicad.json sidecar (which opens its matching .scad).
+    /// Restores the saved chat history from <stem>.aicad.json when it exists.
+    func openFile(at selected: URL) {
+        var url = selected
+        var sidecarHint: URL?
+        if selected.lastPathComponent.lowercased().hasSuffix(".aicad.json") {
+            sidecarHint = selected
+            url = AIcadSessionContext.scadURL(forSidecar: selected)
+        }
+        do {
+            let text = try String(contentsOf: url, encoding: .utf8)
+            project.fileURL = url
+            project.name = url.deletingPathExtension().lastPathComponent
+            project.isDirty = false
+            showCodeDrawer = true
+            chatError = nil
+            compileError = nil
+            untitledDirectory = nil
+            tabRuntime = [:]
+            partsRevision += 1
+
+            let sidecar = sidecarHint ?? AIcadSessionContext.sidecarURL(for: url)
+            var restoredTabs = false
+            if FileManager.default.fileExists(atPath: sidecar.path) {
+                do {
+                    let context = try AIcadSessionContext.read(from: sidecar)
+                    var loaded = context.tabs
+                    // A sidecar written before tabs existed has no code inside the tab; use the .scad file.
+                    if loaded.count == 1, loaded[0].scadCode.isEmpty {
+                        loaded[0].scadCode = text
+                    }
+                    tabs = loaded
+                    activeTabID = loaded.contains(where: { $0.id == context.activeTabID }) ? context.activeTabID : loaded[0].id
+                    restoredTabs = true
+                    let messageTotal = loaded.reduce(0) { $0 + $1.messages.count }
+                    statusText = "Opened \(url.lastPathComponent) and restored \(loaded.count) tab\(loaded.count == 1 ? "" : "s") (\(messageTotal) chat messages) from \(sidecar.lastPathComponent)"
+                } catch {
+                    statusText = "Opened \(url.lastPathComponent), but could not read \(sidecar.lastPathComponent): \(error.localizedDescription)"
+                }
+            } else {
+                statusText = "Opened \(url.lastPathComponent)"
+            }
+            if !restoredTabs {
+                let name = url.deletingPathExtension().lastPathComponent
+                let tab = ProjectTab(name: "Main", slug: "main", scadCode: text)
+                _ = name
+                tabs = [tab]
+                activeTabID = tab.id
+            }
+            for i in tabs.indices where tabs[i].history.entries.isEmpty {
+                tabs[i].history.push(HistoryEntry(summary: "Opened \(url.lastPathComponent)", scadCode: tabs[i].scadCode, pins: tabs[i].pins, importedAsset: tabs[i].importedAsset, messageCount: tabs[i].messages.count))
+            }
+            loadActiveTab()
+            if let lastUser = messages.last(where: { $0.role == .user && !$0.text.hasPrefix("Visual review") && !$0.text.hasPrefix("Review Render") }) {
+                lastUserRequest = lastUser.text
+            }
+            pinRevision += 1
+            writePartModules()
+            Task {
+                // Render every tab once so each tab has dimensions for cross-tab prompts and an instant cached mesh.
+                await renderAllTabs()
+                if importedAsset != nil { await makeContactSheet() }
+            }
+        } catch {
+            chatError = "Could not open \(url.lastPathComponent): \(error.localizedDescription)"
+        }
+    }
+
+    func saveSCADFile(forcePanel: Bool = false) {
+        if !forcePanel, let url = project.fileURL {
+            writeSCAD(to: url)
+            return
+        }
+        let panel = NSSavePanel()
+        panel.title = "Save OpenSCAD File"
+        panel.canCreateDirectories = true
+        panel.nameFieldStringValue = project.name == "Untitled" ? "model.scad" : "\(project.name).scad"
+        panel.allowedContentTypes = scadTypes()
+        panel.allowsOtherFileTypes = true
+        guard panel.runModal() == .OK, let url = panel.url else { return }
+        writeSCAD(to: url)
+    }
+
+    private func writeSCAD(to url: URL) {
+        let previousAssets = assetsDirectory
+        do {
+            try project.scadCode.write(to: url, atomically: true, encoding: .utf8)
+            project.fileURL = url
+            project.name = url.deletingPathExtension().lastPathComponent
+            project.isDirty = false
+            statusText = "Saved \(url.lastPathComponent)"
+        } catch {
+            chatError = "Could not save: \(error.localizedDescription)"
+            return
+        }
+        copyAssets(from: previousAssets, beside: url)
+        flushActiveTab()
+        do {
+            try PartModules.writeAll(tabs, in: url.deletingLastPathComponent())
+        } catch {
+            chatError = "Saved \(url.lastPathComponent), but could not write parts/: \(error.localizedDescription)"
+        }
+        let sidecar = AIcadSessionContext.sidecarURL(for: url)
+        do {
+            try sessionContext(scadFileName: url.lastPathComponent).write(to: sidecar)
+            statusText = "Saved \(url.lastPathComponent) and context \(sidecar.lastPathComponent)"
+        } catch {
+            chatError = "Saved \(url.lastPathComponent), but could not save context: \(error.localizedDescription)"
+        }
+    }
+
+    /// Saves the .scad and its sidecar to a given URL without showing a panel.
+    func save(to url: URL) {
+        writeSCAD(to: url)
+    }
+
+    func sessionContext(scadFileName: String) -> AIcadSessionContext {
+        flushActiveTab()
+        return AIcadSessionContext(
+            model: settings.model,
+            scadFileName: scadFileName,
+            activeTabID: activeTabID,
+            tabs: tabs
+        )
+    }
+
+    func exportSTL() {
+        export(extension: "stl", title: "Export STL")
+    }
+
+    func export3MF() {
+        export(extension: "3mf", title: "Export 3MF")
+    }
+
+    private func export(extension ext: String, title: String) {
+        guard canExport else {
+            chatError = "There is no model to export yet."
+            return
+        }
+        let panel = NSSavePanel()
+        panel.title = title
+        panel.canCreateDirectories = true
+        panel.nameFieldStringValue = "\(project.name).\(ext)"
+        if let type = UTType(filenameExtension: ext) {
+            panel.allowedContentTypes = [type]
+        }
+        panel.allowsOtherFileTypes = true
+        guard panel.runModal() == .OK, let url = panel.url else { return }
+        let code = project.scadCode
+        let binary = settings.resolvedOpenSCADPath
+        statusText = "Exporting \(url.lastPathComponent)…"
+        Task {
+            do {
+                _ = try await OpenSCADEngine.export(scad: code, binary: binary, to: url, assetsDirectory: assetsDirectory)
+                statusText = "Exported \(url.lastPathComponent)"
+            } catch {
+                compileError = error.localizedDescription
+                statusText = "Export failed"
+            }
+        }
+    }
+
+    func sendDraft() {
+        let text = draft.trimmingCharacters(in: .whitespacesAndNewlines)
+        guard !text.isEmpty, !isSending else { return }
+        draft = ""
+        messages.append(ChatMessage(role: .user, text: text))
+        Task { await askGrok() }
+    }
+
+    func useStarter(_ prompt: String) {
+        draft = prompt
+        sendDraft()
+    }
+
+    func askGrokToFix() {
+        guard let error = compileError, !error.isEmpty else { return }
+        guard !isSending else { return }
+        let prompt = """
+        OpenSCAD failed to compile the current model. Fix the code and return the full corrected model.
+
+        Compiler output:
+        \(error)
+        """
+        messages.append(ChatMessage(role: .user, text: prompt))
+        Task { await askGrok() }
+    }
+
+    func appendReasoning(_ delta: String) {
+        guard isSending else { return }
+        liveReasoning += delta
+        if activeStage.hasPrefix("Asking Grok") {
+            activeStage = "Grok is thinking (\(settings.model))…"
+        }
+    }
+
+    func appendReply(_ delta: String) {
+        guard isSending else { return }
+        liveReply += delta
+        let stage = "Grok is writing the reply (\(settings.model))…"
+        if activeStage != stage {
+            activeStage = stage
+            statusText = stage
+        }
+    }
+
+    func beginStage(_ stage: String) {
+        if activityStartDate == nil || activeStage != stage {
+            activityStartDate = Date()
+        }
+        activeStage = stage
+        statusText = stage
+    }
+
+    func endActivity() {
+        if !isSending && !isRendering {
+            activityStartDate = nil
+            activeStage = ""
+        }
+    }
+
+    /// Stops the current Grok request or OpenSCAD render.
+    func cancelCurrentOperation() {
+        guard isBusy else { return }
+        cancelRequested = true
+        grokTask?.cancel()
+        OpenSCADProcessRegistry.shared.cancelAll()
+        statusText = "Cancelling…"
+    }
+
+    /// The most recent user request, used to judge fidelity during visual review.
+    var lastUserRequest: String = ""
+
+    func askGrok() async {
+        if let lastUser = messages.last(where: { $0.role == .user }) {
+            lastUserRequest = lastUser.text
+        }
+        isSending = true
+        cancelRequested = false
+        chatError = nil
+        beginStage("Asking Grok (\(settings.model))…")
+        defer {
+            isSending = false
+            grokTask = nil
+            liveReasoning = ""
+            liveReply = ""
+            endActivity()
+        }
+
+        let key = settings.effectiveAPIKey
+        let model = settings.model
+        let endpoint = settings.endpoint
+        let history = messages
+        let current = project.scadCode
+
+        do {
+            liveReasoning = ""
+            liveReply = ""
+            let task = Task {
+                try await GrokService.complete(
+                    apiKey: key,
+                    model: model,
+                    endpoint: endpoint,
+                    history: history,
+                    currentSCAD: current,
+                    onReasoningDelta: { delta in
+                        Task { @MainActor in
+                            CADStore.shared?.appendReasoning(delta)
+                        }
+                    },
+                    onContentDelta: { delta in
+                        Task { @MainActor in
+                            CADStore.shared?.appendReply(delta)
+                        }
+                    },
+                    contextText: CADStore.shared?.grokContextText(),
+                    contextImagePNG: CADStore.shared?.contactSheetPNG
+                )
+            }
+            grokTask = task
+            let reply = try await task.value
+            let actions = AIcadActionParser.parse(from: reply.text)
+            let wantsPin = actions.contains { $0.action == "request_pin" }
+            let shown = AIcadActionParser.stripActions(from: reply.text)
+            if let code = reply.scadCode, !wantsPin {
+                project.scadCode = code.hasSuffix("\n") ? code : code + "\n"
+                project.isDirty = true
+                messages.append(ChatMessage(role: .assistant, text: shown.isEmpty ? "(action requested)" : shown, appliedCode: true))
+                statusText = "Grok updated the model"
+                await renderCurrent()
+                pushHistory("Grok updated the model")
+                if settings.autoVisualReview, compileError == nil, mesh != nil, !cancelRequested {
+                    await visualReview(automatic: true)
+                }
+                if !cancelRequested {
+                    awaitingConfirmation = true
+                    SoundNotifier.ring()
+                }
+            } else {
+                messages.append(ChatMessage(role: .assistant, text: shown.isEmpty ? "(action requested)" : shown))
+                statusText = "Grok replied"
+                handleActions(in: reply.text, appliedCode: false)
+            }
+        } catch {
+            if cancelRequested || error is CancellationError || (error as? URLError)?.code == .cancelled {
+                messages.append(ChatMessage(role: .assistant, text: "Cancelled."))
+                statusText = "Cancelled"
+                chatError = nil
+                return
+            }
+            let message = error.localizedDescription
+            chatError = message
+            messages.append(ChatMessage(role: .assistant, text: message, isError: true))
+            statusText = "Grok request failed"
+        }
+    }
+
+
+    /// Manual "Review Render" button.
+    func reviewRender() {
+        guard !isBusy else { return }
+        guard mesh != nil, !project.scadCode.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty else {
+            chatError = "Render a model before asking Grok to review it."
+            return
+        }
+        Task { await visualReview(automatic: false) }
+    }
+
+    /// Captures the 3D viewport and asks Grok to inspect the rendered model.
+    /// Applies and re-renders improved code only if Grok returns a new OpenSCAD block.
+    func visualReview(automatic: Bool) async {
+        guard mesh != nil else { return }
+        isSending = true
+        cancelRequested = false
+        beginStage("Grok inspecting 3D render…")
+        defer {
+            isSending = false
+            grokTask = nil
+            liveReasoning = ""
+            liveReply = ""
+            endActivity()
+        }
+
+        // Let SwiftUI push the latest mesh into the SceneKit view before snapshotting.
+        try? await Task.sleep(nanoseconds: 400_000_000)
+        var image = ViewportSnapshot.png(width: 800, height: 600, angle: "iso", yaw: nil, pitch: nil)
+        if image == nil {
+            image = try? await OpenSCADEngine.renderPNG(
+                scad: project.scadCode,
+                binary: settings.resolvedOpenSCADPath,
+                width: 800,
+                height: 600,
+                angle: "iso"
+            )
+        }
+        guard let image else {
+            statusText = "Could not capture a render to review"
+            return
+        }
+
+        let dims = stats?.dimensionsText ?? "unknown"
+        let triangles = stats.map { String($0.triangleCount) } ?? "unknown"
+        let userRequests = messages.filter { $0.role == .user && !$0.isError && !$0.text.hasPrefix("Visual review:") && !$0.text.hasPrefix("Review Render:") }.map { $0.text }
+        let combined = Array(userRequests.suffix(8)).joined(separator: "\n\nFollow-up request: \n")
+        let request = !combined.isEmpty ? combined : (lastUserRequest.isEmpty ? "(not recorded; judge the model on its own merits)" : lastUserRequest)
+        let prompt = """
+        Visual self-review. The attached image is an isometric snapshot of the 3D model produced by the current OpenSCAD code.
+
+        Original user request:
+        \(request)
+
+        Rendered dimensions: \(dims). Triangles: \(triangles).
+
+        Look carefully at the rendered result of your code. Before deciding anything, explicitly verify every requested silhouette feature against the user's request and the current OpenSCAD code:
+        - base (flat, resting on the build plate),
+        - body swell or width,
+        - neck or waist,
+        - flare, rim, and lip,
+        - holes, openings, and cutouts,
+        - proportions and overall dimensions,
+        - smoothness (no visible stepping, faceting, banding, or unintended straight edges),
+        - disconnected, floating, or missing geometry, and whether it is a single closed, usable, 3D-printable solid with a solid base and adequate walls.
+        Check each feature that applies, one by one. If a feature is defined in the code but is not visible in the render, confirm that it is actually included in the final geometry.
+        
+        If anything is missing, incorrect, or worth improving, reply with a short critique naming the problem and the FULL improved model in one openscad code block.
+        Only if you have verified every requested feature and all of them match, briefly confirm the features you checked, say that it looks good, and do NOT output any code block.
+        """
+
+        messages.append(ChatMessage(role: .user, text: automatic ? "Visual review: Grok is inspecting the 3D render." : "Review Render: please inspect the current 3D render."))
+
+        let key = settings.effectiveAPIKey
+        let model = settings.model
+        let endpoint = settings.endpoint
+        let history = messages
+        let current = project.scadCode
+        liveReasoning = ""
+        liveReply = ""
+
+        do {
+            let task = Task {
+                try await GrokService.complete(
+                    apiKey: key,
+                    model: model,
+                    endpoint: endpoint,
+                    history: history,
+                    currentSCAD: current,
+                    onReasoningDelta: { delta in
+                        Task { @MainActor in CADStore.shared?.appendReasoning(delta) }
+                    },
+                    onContentDelta: { delta in
+                        Task { @MainActor in CADStore.shared?.appendReply(delta) }
+                    },
+                    reviewImagePNG: image,
+                    reviewPrompt: prompt,
+                    contextText: grokContextText()
+                )
+            }
+            grokTask = task
+            let reply = try await task.value
+            let shown = AIcadActionParser.stripActions(from: reply.text)
+            if let code = reply.scadCode, code.trimmingCharacters(in: .whitespacesAndNewlines) != current.trimmingCharacters(in: .whitespacesAndNewlines) {
+                project.scadCode = code.hasSuffix("\n") ? code : code + "\n"
+                project.isDirty = true
+                messages.append(ChatMessage(role: .assistant, text: shown.isEmpty ? "(action requested)" : shown, appliedCode: true))
+                statusText = "Grok refined the model after visual review"
+                isSending = false
+                await renderCurrent()
+                pushHistory("Visual review refinement")
+            } else {
+                messages.append(ChatMessage(role: .assistant, text: shown.isEmpty ? "(action requested)" : shown))
+                statusText = "Visual review complete"
+            }
+        } catch {
+            if cancelRequested || error is CancellationError || (error as? URLError)?.code == .cancelled {
+                messages.append(ChatMessage(role: .assistant, text: "Visual review cancelled."))
+                statusText = "Cancelled"
+                return
+            }
+            let message = "Visual review failed: \(error.localizedDescription)"
+            chatError = message
+            messages.append(ChatMessage(role: .assistant, text: message, isError: true))
+            statusText = "Visual review failed"
+        }
+    }
+
+    func renderCurrent() async {
+        let code = project.scadCode
+        guard !code.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty else {
+            mesh = nil
+            stats = nil
+            compileError = nil
+            geometryRevision += 1
+            flushActiveTab()
+            return
+        }
+        partsRevision += 1
+        writePartModules()
+        let renderedTabID = activeTabID
+        renderGeneration += 1
+        let generation = renderGeneration
+        isRendering = true
+        beginStage("Rendering 3D model with OpenSCAD…")
+        let binary = settings.resolvedOpenSCADPath
+        defer {
+            if generation == renderGeneration {
+                isRendering = false
+                endActivity()
+            }
+        }
+        do {
+            let result = try await OpenSCADEngine.compile(scad: code, binary: binary, assetsDirectory: assetsDirectory)
+            guard generation == renderGeneration, renderedTabID == activeTabID else { return }
+            mesh = result.mesh
+            stats = RenderStats(
+                sizeX: Double(result.mesh.bounds.sizeX),
+                sizeY: Double(result.mesh.bounds.sizeY),
+                sizeZ: Double(result.mesh.bounds.sizeZ),
+                triangleCount: result.mesh.triangleCount,
+                duration: result.duration,
+                format: result.mesh.format.rawValue
+            )
+            lastLog = result.log
+            compileError = nil
+            geometryRevision += 1
+            cameraResetToken += 1
+            let backend = result.usedManifold ? "Manifold" : "CGAL"
+            statusText = "Rendered \(result.mesh.triangleCount) triangles in \(stats?.durationText ?? "") (\(backend))"
+            markRendered()
+            flushActiveTab()
+        } catch {
+            guard generation == renderGeneration, renderedTabID == activeTabID else { return }
+            if case OpenSCADError.cancelled = error {
+                compileError = nil
+                statusText = "Render cancelled"
+                return
+            }
+            compileError = error.localizedDescription
+            statusText = "OpenSCAD compile failed"
+        }
+    }
+
+    func resetCamera() {
+        cameraResetToken += 1
+    }
+
+    private func scadTypes() -> [UTType] {
+        if let scad = UTType(filenameExtension: "scad") {
+            return [scad, .plainText, .text]
+        }
+        return [.plainText, .text]
+    }
+}
+
+extension Notification.Name {
+    static let aicadNewProject = Notification.Name("aicad.newProject")
+    static let aicadOpen = Notification.Name("aicad.open")
+    static let aicadSave = Notification.Name("aicad.save")
+    static let aicadSaveAs = Notification.Name("aicad.saveAs")
+    static let aicadExportSTL = Notification.Name("aicad.exportSTL")
+    static let aicadExport3MF = Notification.Name("aicad.export3MF")
+    static let aicadRerender = Notification.Name("aicad.rerender")
+}

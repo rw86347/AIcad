@@ -1,0 +1,370 @@
+import Foundation
+import AppKit
+
+/// View state that belongs to a tab but is not saved in the sidecar.
+struct TabRuntimeState {
+    var mesh: STLMesh?
+    var stats: RenderStats?
+    var contactSheetPNG: Data?
+    var draft: String = ""
+    var lastUserRequest: String = ""
+    var awaitingPin = false
+    var awaitingConfirmation = false
+    var pinPlacementMode = false
+    var pinPrompt: String?
+    var pendingPinLabel: String?
+    var laserColor: String = "red"
+    /// partsRevision at the time this tab's mesh was rendered.
+    var renderedPartsRevision = -1
+    var compileError: String?
+}
+
+extension CADStore {
+    // MARK: - Tab bookkeeping
+
+    var activeTabIndex: Int? {
+        tabs.firstIndex { $0.id == activeTabID }
+    }
+
+    var activeTab: ProjectTab? {
+        guard let i = activeTabIndex else { return nil }
+        return tabs[i]
+    }
+
+    var activeTabName: String { activeTab?.name ?? "Main" }
+    var activeTabSlug: String { activeTab?.slug ?? "main" }
+
+    var partsDirectory: URL {
+        projectDirectory.appendingPathComponent(PartModules.directoryName, isDirectory: true)
+    }
+
+    /// Copies the live editor state into the active tab record.
+    func flushActiveTab() {
+        guard let i = activeTabIndex else { return }
+        tabs[i].scadCode = project.scadCode
+        tabs[i].messages = messages
+        tabs[i].pins = pins
+        tabs[i].importedAsset = importedAsset
+        tabs[i].history = history
+        if let stats, compileError == nil {
+            tabs[i].lastStats = RenderStatsSnapshot(stats)
+        }
+        var runtime = tabRuntime[activeTabID] ?? TabRuntimeState()
+        runtime.mesh = mesh
+        runtime.stats = stats
+        runtime.contactSheetPNG = contactSheetPNG
+        runtime.draft = draft
+        runtime.lastUserRequest = lastUserRequest
+        runtime.awaitingPin = awaitingPin
+        runtime.awaitingConfirmation = awaitingConfirmation
+        runtime.pinPlacementMode = pinPlacementMode
+        runtime.pinPrompt = pinPrompt
+        runtime.pendingPinLabel = pendingPinLabel
+        runtime.laserColor = laserColor
+        runtime.compileError = compileError
+        tabRuntime[activeTabID] = runtime
+    }
+
+    /// Loads the active tab record into the live editor state.
+    func loadActiveTab() {
+        guard let tab = activeTab else { return }
+        let runtime = tabRuntime[tab.id] ?? TabRuntimeState()
+        project.scadCode = tab.scadCode
+        messages = tab.messages
+        pins = tab.pins
+        importedAsset = tab.importedAsset
+        history = tab.history
+        mesh = runtime.mesh
+        stats = runtime.stats
+        contactSheetPNG = runtime.contactSheetPNG
+        draft = runtime.draft
+        lastUserRequest = runtime.lastUserRequest
+        awaitingPin = runtime.awaitingPin
+        awaitingConfirmation = runtime.awaitingConfirmation
+        pinPlacementMode = runtime.pinPlacementMode
+        pinPrompt = runtime.pinPrompt
+        pendingPinLabel = runtime.pendingPinLabel
+        laserColor = runtime.laserColor
+        compileError = runtime.compileError
+        chatError = nil
+        pinRevision += 1
+        geometryRevision += 1
+        cameraResetToken += 1
+    }
+
+    /// Starts a fresh project with a single "Main" tab.
+    func resetTabs() {
+        let tab = ProjectTab(name: "Main", slug: "main")
+        tabs = [tab]
+        activeTabID = tab.id
+        tabRuntime = [:]
+        partsRevision += 1
+    }
+
+    /// Writes parts/<slug>.scad for every tab into the working project directory.
+    func writePartModules() {
+        flushActiveTab()
+        do {
+            try PartModules.writeAll(tabs, in: projectDirectory)
+        } catch {
+            statusText = "Could not write parts/: \(error.localizedDescription)"
+        }
+    }
+
+    /// True when the active tab's cached mesh is still valid.
+    private func activeTabCacheIsFresh() -> Bool {
+        guard let runtime = tabRuntime[activeTabID], runtime.mesh != nil || project.scadCode.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty else { return false }
+        let usesParts = project.scadCode.contains("parts/")
+        return !usesParts || runtime.renderedPartsRevision == partsRevision
+    }
+
+    func markRendered() {
+        var runtime = tabRuntime[activeTabID] ?? TabRuntimeState()
+        runtime.renderedPartsRevision = partsRevision
+        tabRuntime[activeTabID] = runtime
+        if let i = activeTabIndex {
+            tabs[i].lastStats = stats.map(RenderStatsSnapshot.init)
+        }
+    }
+
+    // MARK: - Tab actions
+
+    @discardableResult
+    func addTab(name: String? = nil, select: Bool = true) -> ProjectTab {
+        flushActiveTab()
+        let count = tabs.count + 1
+        let requested = name?.trimmingCharacters(in: .whitespacesAndNewlines)
+        let tabName = (requested?.isEmpty == false) ? requested! : "Object \(count)"
+        let slug = TabSlug.unique(for: tabName, taken: Set(tabs.map(\.slug)))
+        let tab = ProjectTab(name: tabName, slug: slug)
+        tabs.append(tab)
+        partsRevision += 1
+        project.isDirty = true
+        writePartModules()
+        if select {
+            activeTabID = tab.id
+            loadActiveTab()
+            statusText = "Added tab \(tab.name)"
+        }
+        return tab
+    }
+
+    @discardableResult
+    func selectTab(id: UUID) async -> Bool {
+        guard tabs.contains(where: { $0.id == id }) else { return false }
+        if id == activeTabID {
+            if !activeTabCacheIsFresh() { await renderCurrent() }
+            return true
+        }
+        flushActiveTab()
+        renderGeneration += 1
+        activeTabID = id
+        loadActiveTab()
+        statusText = "Switched to tab \(activeTabName)"
+        if !activeTabCacheIsFresh() {
+            await renderCurrent()
+            if importedAsset != nil, contactSheetPNG == nil { await makeContactSheet() }
+        }
+        return true
+    }
+
+    /// Finds a tab by UUID, slug, or name (case-insensitive).
+    func findTab(_ key: String) -> ProjectTab? {
+        let trimmed = key.trimmingCharacters(in: .whitespacesAndNewlines)
+        if let uuid = UUID(uuidString: trimmed), let tab = tabs.first(where: { $0.id == uuid }) { return tab }
+        if let tab = tabs.first(where: { $0.slug == trimmed }) { return tab }
+        if let tab = tabs.first(where: { $0.name.caseInsensitiveCompare(trimmed) == .orderedSame }) { return tab }
+        return tabs.first { $0.slug == TabSlug.make(from: trimmed) }
+    }
+
+    @discardableResult
+    func renameTab(id: UUID, to newName: String) -> Bool {
+        let name = newName.trimmingCharacters(in: .whitespacesAndNewlines)
+        guard !name.isEmpty, let i = tabs.firstIndex(where: { $0.id == id }) else { return false }
+        flushActiveTab()
+        let oldSlug = tabs[i].slug
+        tabs[i].name = name
+        let taken = Set(tabs.enumerated().filter { $0.offset != i }.map { $0.element.slug })
+        let newSlug = TabSlug.unique(for: name, taken: taken)
+        tabs[i].slug = newSlug
+        if newSlug != oldSlug {
+            rewritePartReferences(from: oldSlug, to: newSlug)
+            if activeTabID == id { project.scadCode = tabs[i].scadCode }
+        }
+        partsRevision += 1
+        project.isDirty = true
+        writePartModules()
+        statusText = "Renamed tab to \(name)"
+        return true
+    }
+
+    /// Updates use <parts/old.scad> and old() calls in every tab after a slug change.
+    private func rewritePartReferences(from old: String, to new: String) {
+        for i in tabs.indices {
+            var code = tabs[i].scadCode
+            code = code.replacingOccurrences(of: "parts/\(old).scad", with: "parts/\(new).scad")
+            if let regex = try? NSRegularExpression(pattern: "(?<![A-Za-z0-9_$])\(NSRegularExpression.escapedPattern(for: old))\\s*\\(") {
+                let range = NSRange(code.startIndex..., in: code)
+                code = regex.stringByReplacingMatches(in: code, range: range, withTemplate: "\(new)(")
+            }
+            tabs[i].scadCode = code
+            for h in tabs[i].history.entries.indices {
+                tabs[i].history.entries[h].scadCode = tabs[i].history.entries[h].scadCode
+                    .replacingOccurrences(of: "parts/\(old).scad", with: "parts/\(new).scad")
+            }
+        }
+        if let i = activeTabIndex {
+            project.scadCode = tabs[i].scadCode
+            history = tabs[i].history
+        }
+    }
+
+    @discardableResult
+    func duplicateTab(id: UUID) -> ProjectTab? {
+        flushActiveTab()
+        guard let source = tabs.first(where: { $0.id == id }) else { return nil }
+        var copy = source
+        copy.id = UUID()
+        copy.name = source.name + " copy"
+        copy.slug = TabSlug.unique(for: copy.name, taken: Set(tabs.map(\.slug)))
+        if let index = tabs.firstIndex(where: { $0.id == id }) {
+            tabs.insert(copy, at: index + 1)
+        } else {
+            tabs.append(copy)
+        }
+        if let runtime = tabRuntime[id] { tabRuntime[copy.id] = runtime }
+        partsRevision += 1
+        project.isDirty = true
+        writePartModules()
+        statusText = "Duplicated tab \(source.name)"
+        return copy
+    }
+
+    @discardableResult
+    func deleteTab(id: UUID) async -> Bool {
+        guard tabs.count > 1, let index = tabs.firstIndex(where: { $0.id == id }) else { return false }
+        flushActiveTab()
+        let removed = tabs.remove(at: index)
+        tabRuntime[id] = nil
+        partsRevision += 1
+        project.isDirty = true
+        if activeTabID == id {
+            let next = tabs[min(index, tabs.count - 1)]
+            activeTabID = next.id
+            loadActiveTab()
+            writePartModules()
+            await renderCurrent()
+        } else {
+            writePartModules()
+        }
+        statusText = "Deleted tab \(removed.name)"
+        return true
+    }
+
+    func tabSummaries() -> [[String: Any]] {
+        flushActiveTab()
+        return tabs.map { tab in
+            var obj: [String: Any] = [
+                "id": tab.id.uuidString,
+                "name": tab.name,
+                "slug": tab.slug,
+                "active": tab.id == activeTabID,
+                "module": "use <parts/\(tab.slug).scad>; \(tab.slug)();",
+                "historyCount": tab.history.entries.count,
+                "historyIndex": tab.history.index,
+                "messageCount": tab.messages.count,
+                "pinCount": tab.pins.count,
+                "imported": tab.importedAsset != nil,
+                "scadChars": tab.scadCode.count
+            ]
+            obj["importedAsset"] = tab.importedAsset?.originalName ?? NSNull()
+            obj["sizeX"] = tab.lastStats?.sizeX ?? NSNull()
+            obj["sizeY"] = tab.lastStats?.sizeY ?? NSNull()
+            obj["sizeZ"] = tab.lastStats?.sizeZ ?? NSNull()
+            obj["triangleCount"] = tab.lastStats?.triangleCount ?? NSNull()
+            return obj
+        }
+    }
+
+    /// Description of the other tabs, injected into every Grok prompt.
+    func otherTabsContextText() -> String {
+        flushActiveTab()
+        var lines: [String] = []
+        lines.append("This project has \(tabs.count) object tab\(tabs.count == 1 ? "" : "s"). You are editing the tab \"\(activeTabName)\" (module \(activeTabSlug)()).")
+        let others = tabs.filter { $0.id != activeTabID }
+        if others.isEmpty {
+            lines.append("There are no other tabs yet.")
+        } else {
+            lines.append("Other tabs in this project, each available as a reusable OpenSCAD module:")
+            for tab in others {
+                var line = "- Tab \"\(tab.name)\": use <parts/\(tab.slug).scad>; then call \(tab.slug)();"
+                if let s = tab.lastStats {
+                    line += " Rendered size \(s.dimensionsText), \(s.triangleCount) triangles."
+                } else if tab.scadCode.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty {
+                    line += " This tab is empty."
+                } else {
+                    line += " Size not rendered yet."
+                }
+                if let asset = tab.importedAsset {
+                    line += " Imported mesh \(asset.originalName)."
+                }
+                lines.append(line)
+            }
+            lines.append("When the user asks to combine, add, subtract, or intersect another tab, reuse it with use <parts/<slug>.scad>; and <slug>(); inside union(), difference(), or intersection(). Never recreate another tab's geometry by hand.")
+        }
+        return lines.joined(separator: "\n")
+    }
+
+    // MARK: - Rename prompt
+
+    func promptRenameTab(id: UUID) {
+        guard let tab = tabs.first(where: { $0.id == id }) else { return }
+        let alert = NSAlert()
+        alert.messageText = "Rename Tab"
+        alert.informativeText = "Other tabs reuse this tab as module \(tab.slug)(). Renaming updates those references."
+        let field = NSTextField(frame: NSRect(x: 0, y: 0, width: 260, height: 24))
+        field.stringValue = tab.name
+        alert.accessoryView = field
+        alert.addButton(withTitle: "Rename")
+        alert.addButton(withTitle: "Cancel")
+        alert.window.initialFirstResponder = field
+        if alert.runModal() == .alertFirstButtonReturn {
+            renameTab(id: id, to: field.stringValue)
+        }
+    }
+}
+
+extension CADStore {
+    /// Renders every tab in the background so dimensions and meshes are cached, then restores the active tab's view.
+    func renderAllTabs() async {
+        flushActiveTab()
+        let original = activeTabID
+        let binary = settings.resolvedOpenSCADPath
+        let assets = assetsDirectory
+        try? PartModules.writeAll(tabs, in: projectDirectory)
+        for tab in tabs {
+            let code = tab.scadCode
+            guard !code.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty else { continue }
+            var runtime = tabRuntime[tab.id] ?? TabRuntimeState()
+            if let result = try? await OpenSCADEngine.compile(scad: code, binary: binary, assetsDirectory: assets) {
+                runtime.mesh = result.mesh
+                runtime.stats = RenderStats(
+                    sizeX: Double(result.mesh.bounds.sizeX),
+                    sizeY: Double(result.mesh.bounds.sizeY),
+                    sizeZ: Double(result.mesh.bounds.sizeZ),
+                    triangleCount: result.mesh.triangleCount,
+                    duration: result.duration,
+                    format: result.mesh.format.rawValue
+                )
+                runtime.compileError = nil
+                runtime.renderedPartsRevision = partsRevision
+                if let i = tabs.firstIndex(where: { $0.id == tab.id }), let st = runtime.stats {
+                    tabs[i].lastStats = RenderStatsSnapshot(st)
+                }
+            }
+            tabRuntime[tab.id] = runtime
+        }
+        activeTabID = original
+        loadActiveTab()
+    }
+}

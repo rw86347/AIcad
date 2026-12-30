@@ -1,0 +1,318 @@
+import Foundation
+import SceneKit
+import simd
+
+struct STLVector: Equatable {
+    var x: Float
+    var y: Float
+    var z: Float
+}
+
+struct STLTriangle: Equatable {
+    var normal: STLVector
+    var a: STLVector
+    var b: STLVector
+    var c: STLVector
+}
+
+struct STLBounds: Equatable {
+    var minX: Float
+    var minY: Float
+    var minZ: Float
+    var maxX: Float
+    var maxY: Float
+    var maxZ: Float
+
+    var sizeX: Float { maxX - minX }
+    var sizeY: Float { maxY - minY }
+    var sizeZ: Float { maxZ - minZ }
+
+    static let zero = STLBounds(minX: 0, minY: 0, minZ: 0, maxX: 0, maxY: 0, maxZ: 0)
+}
+
+enum STLFormat: String, Equatable {
+    case binary
+    case ascii
+}
+
+struct STLMesh: Equatable {
+    var triangles: [STLTriangle]
+    /// Bounds in the original OpenSCAD coordinates, in millimeters.
+    var bounds: STLBounds
+    var format: STLFormat
+
+    var triangleCount: Int { triangles.count }
+}
+
+enum STLParserError: LocalizedError, Equatable {
+    case empty
+    case unrecognized
+    case truncatedBinary
+    case noTriangles
+
+    var errorDescription: String? {
+        switch self {
+        case .empty:
+            return "The STL file is empty."
+        case .unrecognized:
+            return "The file is not a binary or ASCII STL."
+        case .truncatedBinary:
+            return "The binary STL is truncated."
+        case .noTriangles:
+            return "The STL contains no triangles."
+        }
+    }
+}
+
+enum STLParser {
+    static func parse(_ data: Data) throws -> STLMesh {
+        guard !data.isEmpty else { throw STLParserError.empty }
+        if isBinary(data) {
+            return try parseBinary(data)
+        }
+        if looksLikeASCII(data) {
+            return try parseASCII(data)
+        }
+        // Some binary files have a mismatched triangle count but still start with a header.
+        if data.count >= 84 {
+            if let mesh = try? parseBinary(data, strictSize: false), mesh.triangleCount > 0 {
+                return mesh
+            }
+        }
+        throw STLParserError.unrecognized
+    }
+
+    static func isBinary(_ data: Data) -> Bool {
+        guard data.count >= 84 else { return false }
+        let count = readUInt32(data, 80)
+        let expected = 84 + Int(count) * 50
+        if expected == data.count && count > 0 {
+            return true
+        }
+        // ASCII files begin with "solid" and contain "facet".
+        if looksLikeASCII(data) && expected != data.count {
+            return false
+        }
+        return false
+    }
+
+    static func looksLikeASCII(_ data: Data) -> Bool {
+        let prefix = data.prefix(512)
+        guard let text = String(data: prefix, encoding: .utf8) ?? String(data: prefix, encoding: .ascii) else {
+            return false
+        }
+        let lower = text.lowercased()
+        return lower.contains("solid") && (lower.contains("facet") || lower.contains("endsolid") || data.count < 84)
+    }
+
+    static func parseBinary(_ data: Data, strictSize: Bool = true) throws -> STLMesh {
+        guard data.count >= 84 else { throw STLParserError.truncatedBinary }
+        let declared = Int(readUInt32(data, 80))
+        let available = (data.count - 84) / 50
+        if strictSize && 84 + declared * 50 != data.count {
+            throw STLParserError.truncatedBinary
+        }
+        let count = min(declared, available)
+        guard count > 0 else { throw STLParserError.noTriangles }
+
+        var triangles: [STLTriangle] = []
+        triangles.reserveCapacity(count)
+        var offset = 84
+        for _ in 0..<count {
+            let n = STLVector(x: readFloat(data, offset), y: readFloat(data, offset + 4), z: readFloat(data, offset + 8))
+            let a = STLVector(x: readFloat(data, offset + 12), y: readFloat(data, offset + 16), z: readFloat(data, offset + 20))
+            let b = STLVector(x: readFloat(data, offset + 24), y: readFloat(data, offset + 28), z: readFloat(data, offset + 32))
+            let c = STLVector(x: readFloat(data, offset + 36), y: readFloat(data, offset + 40), z: readFloat(data, offset + 44))
+            triangles.append(STLTriangle(normal: n, a: a, b: b, c: c))
+            offset += 50
+        }
+        return STLMesh(triangles: triangles, bounds: bounds(of: triangles), format: .binary)
+    }
+
+    static func parseASCII(_ data: Data) throws -> STLMesh {
+        guard let text = String(data: data, encoding: .utf8) ?? String(data: data, encoding: .ascii) else {
+            throw STLParserError.unrecognized
+        }
+        var triangles: [STLTriangle] = []
+        var normal = STLVector(x: 0, y: 0, z: 0)
+        var verts: [STLVector] = []
+
+        text.enumerateLines { line, _ in
+            let trimmed = line.trimmingCharacters(in: .whitespaces)
+            let lower = trimmed.lowercased()
+            if lower.hasPrefix("facet normal") {
+                let nums = numbers(in: trimmed)
+                if nums.count >= 3 {
+                    normal = STLVector(x: nums[0], y: nums[1], z: nums[2])
+                } else {
+                    normal = STLVector(x: 0, y: 0, z: 0)
+                }
+                verts.removeAll(keepingCapacity: true)
+            } else if lower.hasPrefix("vertex") {
+                let nums = numbers(in: trimmed)
+                if nums.count >= 3 {
+                    verts.append(STLVector(x: nums[0], y: nums[1], z: nums[2]))
+                }
+            } else if lower.hasPrefix("endfacet") {
+                if verts.count >= 3 {
+                    triangles.append(STLTriangle(normal: normal, a: verts[0], b: verts[1], c: verts[2]))
+                }
+                verts.removeAll(keepingCapacity: true)
+            }
+        }
+
+        guard !triangles.isEmpty else { throw STLParserError.noTriangles }
+        return STLMesh(triangles: triangles, bounds: bounds(of: triangles), format: .ascii)
+    }
+
+    static func bounds(of triangles: [STLTriangle]) -> STLBounds {
+        guard let first = triangles.first else { return .zero }
+        var b = STLBounds(
+            minX: first.a.x, minY: first.a.y, minZ: first.a.z,
+            maxX: first.a.x, maxY: first.a.y, maxZ: first.a.z
+        )
+        func include(_ v: STLVector) {
+            b.minX = min(b.minX, v.x); b.maxX = max(b.maxX, v.x)
+            b.minY = min(b.minY, v.y); b.maxY = max(b.maxY, v.y)
+            b.minZ = min(b.minZ, v.z); b.maxZ = max(b.maxZ, v.z)
+        }
+        for t in triangles {
+            include(t.a); include(t.b); include(t.c)
+        }
+        return b
+    }
+
+    private struct VertexKey: Hashable {
+        var x: Float
+        var y: Float
+        var z: Float
+
+        init(_ v: STLVector) {
+            // Normalize negative zero so equivalent vertices match.
+            x = v.x == 0 ? 0 : v.x
+            y = v.y == 0 ? 0 : v.y
+            z = v.z == 0 ? 0 : v.z
+        }
+    }
+
+    /// Builds geometry centered in X/Y and resting on Z = 0.
+    /// Averages normals across adjacent faces whose angle differs by no more than 35 degrees,
+    /// so curved surfaces look smooth while sharp edges stay crisp.
+    static func makeGeometry(from mesh: STLMesh, color: NSColor = NSColor(calibratedRed: 0.36, green: 0.62, blue: 0.86, alpha: 1)) -> SCNGeometry {
+        let cx = (mesh.bounds.minX + mesh.bounds.maxX) / 2
+        let cy = (mesh.bounds.minY + mesh.bounds.maxY) / 2
+        let z0 = mesh.bounds.minZ
+
+        var positions: [SCNVector3] = []
+        var normals: [SCNVector3] = []
+        positions.reserveCapacity(mesh.triangles.count * 3)
+        normals.reserveCapacity(mesh.triangles.count * 3)
+
+        var faceNormals: [simd_float3] = []
+        var weights: [Float] = []
+        faceNormals.reserveCapacity(mesh.triangles.count)
+        weights.reserveCapacity(mesh.triangles.count)
+        var adjacent: [VertexKey: [Int]] = [:]
+        adjacent.reserveCapacity(mesh.triangles.count)
+
+        for (i, tri) in mesh.triangles.enumerated() {
+            let a = shift(tri.a, cx: cx, cy: cy, z0: z0)
+            let b = shift(tri.b, cx: cx, cy: cy, z0: z0)
+            let c = shift(tri.c, cx: cx, cy: cy, z0: z0)
+            let n = faceNormal(tri, a: a, b: b, c: c)
+            faceNormals.append(simd_float3(Float(n.x), Float(n.y), Float(n.z)))
+
+            let av = simd_float3(tri.a.x, tri.a.y, tri.a.z)
+            let bv = simd_float3(tri.b.x, tri.b.y, tri.b.z)
+            let cv = simd_float3(tri.c.x, tri.c.y, tri.c.z)
+            let area = simd_length(simd_cross(bv - av, cv - av))
+            weights.append(area.isFinite ? area : 0)
+            adjacent[VertexKey(tri.a), default: []].append(i)
+            adjacent[VertexKey(tri.b), default: []].append(i)
+            adjacent[VertexKey(tri.c), default: []].append(i)
+            positions.append(contentsOf: [a, b, c])
+        }
+
+        let threshold = cos(Float(35) * Float.pi / 180)
+        for (i, tri) in mesh.triangles.enumerated() {
+            let base = faceNormals[i]
+            for v in [tri.a, tri.b, tri.c] {
+                var sum = simd_float3(0, 0, 0)
+                if let neighbors = adjacent[VertexKey(v)] {
+                    for j in neighbors {
+                        let other = faceNormals[j]
+                        if simd_dot(base, other) >= threshold {
+                            sum += other * weights[j]
+                        }
+                    }
+                }
+                let n = simd_length(sum) > 0.0000001 ? simd_normalize(sum) : base
+                normals.append(SCNVector3(n.x, n.y, n.z))
+            }
+        }
+
+        let vertexSource = SCNGeometrySource(vertices: positions)
+        let normalSource = SCNGeometrySource(normals: normals)
+        var indices: [Int32] = Array(0..<Int32(positions.count))
+        let indexData = Data(bytes: &indices, count: indices.count * MemoryLayout<Int32>.size)
+        let element = SCNGeometryElement(
+            data: indexData,
+            primitiveType: .triangles,
+            primitiveCount: mesh.triangles.count,
+            bytesPerIndex: MemoryLayout<Int32>.size
+        )
+        let geometry = SCNGeometry(sources: [vertexSource, normalSource], elements: [element])
+        let material = SCNMaterial()
+        material.diffuse.contents = color
+        material.specular.contents = NSColor(white: 0.35, alpha: 1)
+        material.shininess = 0.35
+        material.lightingModel = .blinn
+        material.isDoubleSided = true
+        geometry.materials = [material]
+        return geometry
+    }
+
+    private static func shift(_ v: STLVector, cx: Float, cy: Float, z0: Float) -> SCNVector3 {
+        SCNVector3(v.x - cx, v.y - cy, v.z - z0)
+    }
+
+    private static func faceNormal(_ tri: STLTriangle, a: SCNVector3, b: SCNVector3, c: SCNVector3) -> SCNVector3 {
+        let stored = simd_float3(tri.normal.x, tri.normal.y, tri.normal.z)
+        if simd_length(stored) > 0.0001 {
+            let n = simd_normalize(stored)
+            return SCNVector3(n.x, n.y, n.z)
+        }
+        let av = simd_float3(Float(a.x), Float(a.y), Float(a.z))
+        let bv = simd_float3(Float(b.x), Float(b.y), Float(b.z))
+        let cv = simd_float3(Float(c.x), Float(c.y), Float(c.z))
+        let cross = simd_cross(bv - av, cv - av)
+        if simd_length(cross) < 0.0000001 {
+            return SCNVector3(0, 0, 1)
+        }
+        let n = simd_normalize(cross)
+        return SCNVector3(n.x, n.y, n.z)
+    }
+
+    private static func numbers(in line: String) -> [Float] {
+        let parts = line.split(whereSeparator: { $0 == " " || $0 == "\t" })
+        var values: [Float] = []
+        for part in parts {
+            if let v = Float(part) {
+                values.append(v)
+            }
+        }
+        return values
+    }
+
+    private static func readUInt32(_ data: Data, _ offset: Int) -> UInt32 {
+        let b0 = UInt32(data[data.startIndex + offset])
+        let b1 = UInt32(data[data.startIndex + offset + 1])
+        let b2 = UInt32(data[data.startIndex + offset + 2])
+        let b3 = UInt32(data[data.startIndex + offset + 3])
+        return b0 | (b1 << 8) | (b2 << 16) | (b3 << 24)
+    }
+
+    private static func readFloat(_ data: Data, _ offset: Int) -> Float {
+        Float(bitPattern: readUInt32(data, offset))
+    }
+}

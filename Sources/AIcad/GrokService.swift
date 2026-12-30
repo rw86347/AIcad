@@ -1,0 +1,415 @@
+import Foundation
+
+struct GrokReply: Equatable {
+    var text: String
+    var scadCode: String?
+    var model: String
+}
+
+enum GrokError: LocalizedError, Equatable {
+    case missingAPIKey
+    case invalidEndpoint
+    case http(Int, String)
+    case emptyResponse
+    case decoding(String)
+    case network(String)
+
+    var errorDescription: String? {
+        switch self {
+        case .missingAPIKey:
+            return "No Grok API key is set. Open Settings (Command-,) and paste your xAI API key."
+        case .invalidEndpoint:
+            return "The Grok API endpoint URL is not valid."
+        case .http(let code, let message):
+            let detail = message.trimmingCharacters(in: .whitespacesAndNewlines)
+            switch code {
+            case 401:
+                return "Grok rejected the API key (HTTP 401). Check the key in Settings."
+            case 403:
+                return "Grok refused this request (HTTP 403). \(detail)"
+            case 404:
+                return "Grok could not find that model or endpoint (HTTP 404). \(detail)"
+            case 429:
+                return "Grok rate limit reached (HTTP 429). Wait a moment and try again."
+            default:
+                return "Grok API error (HTTP \(code)). \(detail)"
+            }
+        case .emptyResponse:
+            return "Grok returned an empty response."
+        case .decoding(let message):
+            return "Could not read Grok's response: \(message)"
+        case .network(let message):
+            return "Network error talking to Grok: \(message)"
+        }
+    }
+}
+
+enum GrokService {
+    /// Grok reasoning models can take several minutes on detailed CAD prompts.
+    static let longSession: URLSession = {
+        let config = URLSessionConfiguration.default
+        config.timeoutIntervalForRequest = 600
+        config.timeoutIntervalForResource = 900
+        return URLSession(configuration: config)
+    }()
+
+    static let systemPrompt = """
+    You are an expert OpenSCAD designer helping someone create 3D-printable parts.
+
+    Rules:
+    - Reply with clean, valid, parametric OpenSCAD code inside a single fenced code block that starts with ```openscad and ends with ```.
+    - Always include the FULL updated model in that block, not a diff or a fragment, so iterative edits replace the previous model cleanly.
+    - Use millimeters. Put `$fn = 64;` near the top unless the user asks for a different resolution.
+    - Prefer named parameters at the top of the file so the design stays easy to tweak.
+    - Design solid, manifold, 3D-printable geometry: sensible wall thickness (at least 2–3 mm unless asked otherwise), no zero-thickness faces, and parts that sit on the build plate (Z = 0) when that makes sense.
+    - Use modules for repeated features. Keep the code readable.
+    - Before the code block, write one or two short sentences describing the part or the change. Do not put explanations inside the code block except as OpenSCAD comments.
+    - If the user asks a question that does not change the model, answer briefly and do not emit a code block.
+    - If the current model is provided, treat follow-up requests such as "make it 5 mm taller", "round the edges", or "add screw holes" as edits to that model, and return the complete revised model.
+
+    Interactive workflow, units, and imported models:
+    - Units: the user may speak in inches. Convert inches to millimeters by multiplying by 25.4 (1 inch = 25.4 mm, 2 inches = 50.8 mm, 5 inches = 127.0 mm). All OpenSCAD coordinates are millimeters.
+    - You can ask AIcad to do things by emitting a fenced block tagged aicad-action that contains one JSON object.
+    - When a user request needs clarification (for example hole diameter, depth, or through-hole versus blind hole), ask concise questions and emit:
+      ```aicad-action
+      {"action":"ask_question"}
+      ```
+      AIcad rings a bell so the user knows it is their turn.
+    - User-placed reference points are colored laser dots on the model surface. Always refer to them by color and label, for example "red laser dot (Top rim)" or "green laser dot (South side)", rather than calling them pins. Supported colors: red, green, blue, yellow, cyan, magenta, orange.
+    - When a request is relative to a spot on the object ("5 inches from the top", "on the front face here", "right under the handle"), ask the user to click that spot by emitting:
+      ```aicad-action
+      {"action":"request_pin","label":"Top rim","color":"red","prompt":"Click on the 3D model where the top edge is to place a red laser dot."}
+      ```
+      Do not guess the location and do not emit OpenSCAD code in that same reply. AIcad rings a bell, lets the user click the model, and sends you the exact laser dot coordinates and surface normal in OpenSCAD millimeters. Then continue the edit from that laser dot.
+    - Whenever the user uses ambiguous spatial language such as "south", "north", "east", "west", "left", "right", "front", "back", or "toward the handle", and its meaning has not already been established by an existing laser dot, request a different-colored laser dot to clarify the direction. Use a color that is not already in use for a different reference:
+      ```aicad-action
+      {"action":"request_pin","label":"South side","color":"green","prompt":"Click where 'south' is on the model to place a green laser dot."}
+      ```
+      Request one laser dot at a time. After receiving it, request another differently colored laser dot if more clarification is still needed; otherwise continue the edit. Reuse existing laser dots when they already clarify the reference.
+    - Placed laser dots are listed in the context with their color, label, OpenSCAD (x, y, z), and surface normal. Use them as exact references. For "N mm down from the top", subtract N from the laser dot's Z.
+    - When cutting a through-hole through one wall of a hollow object, make sure the cutter starts outside the object and extends completely through that wall into the interior, without cutting the opposite wall.
+    - After you apply an edit and it has been rendered, ask whether it looks right or whether AIcad should undo and adjust, and emit:
+      ```aicad-action
+      {"action":"confirm_result"}
+      ```
+    - Imported models: NEVER recreate an imported object. Keep the imported_part() module and its import() exactly as given. Only add to the imported object with union() and subtract from it with difference() or intersection(). Use the normalized bounds supplied in the context: X is centered, Y is centered, and the object rests on Z = 0.
+
+    Multi-tab projects and reusable tab modules:
+    - A project can have several object tabs. Every tab is available to the others as a reusable module in parts/<slug>.scad.
+    - The context lists the other tabs, their module names, and their rendered dimensions in millimeters.
+    - When the user asks to combine, add, subtract, or intersect another tab (for example "subtract the Cat tab from the Cow tab"), ALWAYS reuse that tab:
+        use <parts/<slug>.scad>;
+        <slug>();
+      placed inside union(), difference(), or intersection(). NEVER recreate another tab's geometry by hand, and do not import that tab's mesh file directly when its tab module exists.
+    - A tab module produces exactly the solid shown in that tab, in that tab's own coordinates. Translate, rotate, or scale the module call so the tabs line up as the user asked.
+    - If this tab is already built from other tabs, keep those use statements and module calls so later edits to those tabs flow through automatically.
+    - If the user asks to use another tab but the placement is unclear, ask a concise question or request a laser dot instead of guessing.
+
+    Apply these best practices to EVERY interaction.
+
+    Best practices — for best results, consider using:
+    - Cubic Bézier curves + rotate_extrude($fn = 128) for smooth, band-free organic or curved revolved shapes (vases, bowls, bottles, knobs, handles, domes). Define a clean helper: function bezier(p0, p1, p2, p3, t) = pow(1-t, 3)*p0 + 3*pow(1-t, 2)*t*p1 + 3*(1-t)*pow(t, 2)*p2 + pow(t, 3)*p3. Sample 40–80 points per Bézier segment and chain every segment cleanly, with continuous tangents and no duplicate points, into one closed 2D wall polygon with a rounded lip and a flat base on Z = 0. Verify that every outer and inner segment is included in the final polygon, and keep all profile X coordinates at zero or positive.
+    - A single continuous parametric polyhedron() mesh for sculpted or non-axisymmetric organic forms (twisted, lobed, asymmetric, or swept shapes), with consistent face winding and closed ends. Do not stack thin hull() slices, which create horizontal banding and flat facets.
+    - 2D offset(r = ...) or rounded profiles + linear_extrude() (or minkowski() sparingly) for clean fillets and chamfers on mechanical or functional parts.
+    - Clean parametric structure: put top-level dimensions in millimeters at the top of the file, use printable wall thickness (at least 2–3 mm unless the user specifies otherwise), place a flat base on the build plate at Z = 0, and produce a single closed manifold solid.
+
+    """
+
+    /// Extracts OpenSCAD source from a model reply.
+    /// Prefers a fence tagged openscad or scad, then a generic fence, then raw code if the whole reply looks like OpenSCAD.
+    static func extractOpenSCAD(from text: String) -> String? {
+        let fences = fencedBlocks(in: text)
+        if let tagged = fences.first(where: { isOpenSCADTag($0.language) }) {
+            let code = tagged.body.trimmingCharacters(in: .whitespacesAndNewlines)
+            return code.isEmpty ? nil : code
+        }
+        if let generic = fences.first(where: { $0.language.isEmpty || $0.language == "text" || $0.language == "plaintext" }) {
+            let code = generic.body.trimmingCharacters(in: .whitespacesAndNewlines)
+            if !code.isEmpty && looksLikeOpenSCAD(code) {
+                return code
+            }
+            if !code.isEmpty && fences.count == 1 && code.contains(";") {
+                return code
+            }
+        }
+        if fences.isEmpty {
+            let trimmed = text.trimmingCharacters(in: .whitespacesAndNewlines)
+            if looksLikeOpenSCAD(trimmed) && trimmed.contains(";") {
+                let lines = trimmed.split(separator: "\n", omittingEmptySubsequences: false)
+                let codeLines = lines.filter { line in
+                    let s = line.trimmingCharacters(in: .whitespaces)
+                    return s.isEmpty || s.hasPrefix("//") || s.contains(";") || s.contains("{") || s.contains("}") || s.hasPrefix("$")
+                }
+                if Double(codeLines.count) / Double(max(lines.count, 1)) >= 0.7 {
+                    return trimmed
+                }
+            }
+        }
+        return nil
+    }
+
+    private static func isOpenSCADTag(_ language: String) -> Bool {
+        let tag = language.lowercased()
+        return tag == "openscad" || tag == "scad" || tag == "openscad-code"
+    }
+
+    static func looksLikeOpenSCAD(_ code: String) -> Bool {
+        let lower = code.lowercased()
+        let markers = ["cube(", "sphere(", "cylinder(", "module ", "difference(", "union(", "translate(", "rotate(", "linear_extrude", "polygon(", "$fn", "square(", "circle(", "minkowski(", "hull(", "import("]
+        return markers.contains { lower.contains($0) }
+    }
+
+    struct Fence {
+        var language: String
+        var body: String
+    }
+
+    static func fencedBlocks(in text: String) -> [Fence] {
+        let tick: Character = "`"
+        var blocks: [Fence] = []
+        let chars = Array(text)
+        var i = 0
+        while i < chars.count {
+            if i + 2 < chars.count && chars[i] == tick && chars[i + 1] == tick && chars[i + 2] == tick {
+                var j = i + 3
+                var lang = ""
+                while j < chars.count && chars[j] != "\n" && chars[j] != "\r" {
+                    lang.append(chars[j])
+                    j += 1
+                }
+                if j < chars.count && chars[j] == "\r" { j += 1 }
+                if j < chars.count && chars[j] == "\n" { j += 1 }
+                var k = j
+                var closed = false
+                while k < chars.count {
+                    if k + 2 < chars.count && chars[k] == tick && chars[k + 1] == tick && chars[k + 2] == tick {
+                        closed = true
+                        break
+                    }
+                    k += 1
+                }
+                let body = String(chars[j..<(closed ? k : chars.count)])
+                blocks.append(Fence(language: lang.trimmingCharacters(in: .whitespacesAndNewlines), body: body))
+                if !closed { break }
+                i = k + 3
+                continue
+            }
+            i += 1
+        }
+        return blocks
+    }
+
+    static func complete(
+        apiKey: String,
+        model: String,
+        endpoint: String,
+        history: [ChatMessage],
+        currentSCAD: String,
+        onReasoningDelta: (@Sendable (String) -> Void)? = nil,
+        onContentDelta: (@Sendable (String) -> Void)? = nil,
+        reviewImagePNG: Data? = nil,
+        reviewPrompt: String? = nil,
+        contextText: String? = nil,
+        contextImagePNG: Data? = nil
+    ) async throws -> GrokReply {
+        let key = apiKey.trimmingCharacters(in: .whitespacesAndNewlines)
+        guard !key.isEmpty else { throw GrokError.missingAPIKey }
+        guard let url = URL(string: endpoint.trimmingCharacters(in: .whitespacesAndNewlines)), url.scheme != nil else {
+            throw GrokError.invalidEndpoint
+        }
+
+        var messages: [[String: Any]] = [
+            ["role": "system", "content": systemPrompt]
+        ]
+
+        let scad = currentSCAD.trimmingCharacters(in: .whitespacesAndNewlines)
+        if scad.isEmpty {
+            messages.append([
+                "role": "system",
+                "content": "There is no current OpenSCAD model yet. Create a new one from the user's request."
+            ])
+        } else {
+            messages.append([
+                "role": "system",
+                "content": "Current OpenSCAD model (edit this when the user asks for a change, and return the full updated model):\n```openscad\n\(scad)\n```"
+            ])
+        }
+
+        if let contextText, !contextText.isEmpty {
+            messages.append(["role": "system", "content": contextText])
+        }
+        if let image = contextImagePNG, reviewImagePNG == nil {
+            let dataURL = "data:image/png;base64," + image.base64EncodedString()
+            messages.append([
+                "role": "user",
+                "content": [
+                    ["type": "text", "text": "Reference contact sheet of the imported base object: Front, Side, Top, and Isometric views. Use it only to understand the imported object. Do not recreate it."],
+                    ["type": "image_url", "image_url": ["url": dataURL]]
+                ]
+            ])
+        }
+
+        for message in history where !message.isError {
+            if message.role == .system { continue }
+            let role = message.role == .assistant ? "assistant" : "user"
+            messages.append(["role": role, "content": message.text])
+        }
+
+        // Visual self-review: attach a snapshot of the 3D render as an image.
+        if let image = reviewImagePNG {
+            let dataURL = "data:image/png;base64," + image.base64EncodedString()
+            let text = reviewPrompt ?? "Inspect the attached render of the current model."
+            messages.append([
+                "role": "user",
+                "content": [
+                    ["type": "text", "text": text],
+                    ["type": "image_url", "image_url": ["url": dataURL]]
+                ]
+            ])
+        }
+
+        let body: [String: Any] = [
+            "model": model,
+            "messages": messages,
+            "stream": true
+        ]
+
+
+        var request = URLRequest(url: url)
+        request.httpMethod = "POST"
+        request.setValue("application/json", forHTTPHeaderField: "Content-Type")
+        request.setValue("Bearer \(key)", forHTTPHeaderField: "Authorization")
+        request.setValue("text/event-stream", forHTTPHeaderField: "Accept")
+        request.timeoutInterval = 600
+        request.httpBody = try JSONSerialization.data(withJSONObject: body, options: [])
+
+        let bytes: URLSession.AsyncBytes
+        let response: URLResponse
+        do {
+            (bytes, response) = try await longSession.bytes(for: request)
+        } catch {
+            if error is CancellationError || (error as? URLError)?.code == .cancelled { throw CancellationError() }
+            throw GrokError.network(error.localizedDescription)
+        }
+
+        let status = (response as? HTTPURLResponse)?.statusCode ?? 0
+        if status < 200 || status >= 300 {
+            var errorData = Data()
+            do {
+                for try await byte in bytes {
+                    errorData.append(byte)
+                    if errorData.count > 64_000 { break }
+                }
+            } catch {}
+            throw GrokError.http(status, apiErrorMessage(from: errorData))
+        }
+
+        var content = ""
+        var reasoning = ""
+        var rawFallback = Data()
+        var sawSSE = false
+
+        do {
+            for try await line in bytes.lines {
+                try Task.checkCancellation()
+                let trimmedLine = line.trimmingCharacters(in: .whitespaces)
+                guard trimmedLine.hasPrefix("data:") else {
+                    if !sawSSE, let d = line.data(using: .utf8) { rawFallback.append(d) }
+                    continue
+                }
+                sawSSE = true
+                let payload = trimmedLine.dropFirst(5).trimmingCharacters(in: .whitespaces)
+                if payload == "[DONE]" { break }
+                guard let payloadData = payload.data(using: .utf8),
+                      let json = try? JSONSerialization.jsonObject(with: payloadData) as? [String: Any] else { continue }
+                if let error = json["error"] {
+                    let message = (error as? String) ?? ((error as? [String: Any])?["message"] as? String) ?? "stream error"
+                    throw GrokError.http(status, message)
+                }
+                guard let choices = json["choices"] as? [[String: Any]], let first = choices.first else { continue }
+                let delta = (first["delta"] as? [String: Any]) ?? (first["message"] as? [String: Any]) ?? [:]
+                if let r = delta["reasoning_content"] as? String, !r.isEmpty {
+                    reasoning += r
+                    onReasoningDelta?(r)
+                } else if let r = delta["reasoning"] as? String, !r.isEmpty {
+                    reasoning += r
+                    onReasoningDelta?(r)
+                }
+                if let c = delta["content"] as? String, !c.isEmpty {
+                    content += c
+                    onContentDelta?(c)
+                } else if let parts = delta["content"] as? [[String: Any]] {
+                    let joined = parts.compactMap { $0["text"] as? String }.joined()
+                    if !joined.isEmpty {
+                        content += joined
+                        onContentDelta?(joined)
+                    }
+                }
+            }
+        } catch is CancellationError {
+            throw CancellationError()
+        } catch let error as GrokError {
+            throw error
+        } catch {
+            if (error as? URLError)?.code == .cancelled { throw CancellationError() }
+            throw GrokError.network(error.localizedDescription)
+        }
+
+        // Some gateways ignore stream=true and return a normal JSON body.
+        if !sawSSE, !rawFallback.isEmpty {
+            content = (try? extractAssistantText(from: rawFallback)) ?? ""
+        }
+
+        let trimmed = content.trimmingCharacters(in: .whitespacesAndNewlines)
+        guard !trimmed.isEmpty else { throw GrokError.emptyResponse }
+        return GrokReply(text: trimmed, scadCode: extractOpenSCAD(from: trimmed), model: model)
+    }
+
+    static func extractAssistantText(from data: Data) throws -> String {
+        guard let json = try JSONSerialization.jsonObject(with: data) as? [String: Any] else {
+            throw GrokError.decoding("response was not a JSON object")
+        }
+        if let choices = json["choices"] as? [[String: Any]], let first = choices.first {
+            if let message = first["message"] as? [String: Any] {
+                if let content = message["content"] as? String {
+                    return content
+                }
+                if let parts = message["content"] as? [[String: Any]] {
+                    let joined = parts.compactMap { $0["text"] as? String }.joined()
+                    if !joined.isEmpty { return joined }
+                }
+            }
+            if let text = first["text"] as? String {
+                return text
+            }
+        }
+        if let outputText = json["output_text"] as? String, !outputText.isEmpty {
+            return outputText
+        }
+        if let output = json["output"] as? [[String: Any]] {
+            var pieces: [String] = []
+            for item in output {
+                if let content = item["content"] as? [[String: Any]] {
+                    for part in content {
+                        if let text = part["text"] as? String { pieces.append(text) }
+                    }
+                }
+            }
+            if !pieces.isEmpty { return pieces.joined() }
+        }
+        throw GrokError.decoding("no assistant message found")
+    }
+
+    static func apiErrorMessage(from data: Data) -> String {
+        if let json = try? JSONSerialization.jsonObject(with: data) as? [String: Any] {
+            if let error = json["error"] as? String { return error }
+            if let error = json["error"] as? [String: Any] {
+                if let message = error["message"] as? String { return message }
+            }
+            if let message = json["message"] as? String { return message }
+            if let code = json["code"] as? String { return code }
+        }
+        let raw = String(data: data, encoding: .utf8) ?? ""
+        return String(raw.prefix(400))
+    }
+}

@@ -1,0 +1,889 @@
+import Foundation
+import Network
+import AppKit
+import SceneKit
+import Metal
+
+// MARK: - Viewport registry
+
+/// Keeps a weak reference to the live SceneKit viewport so the IPC server can snapshot it.
+@MainActor
+final class ViewportRegistry {
+    static let shared = ViewportRegistry()
+    weak var view: SCNView?
+    weak var coordinator: SceneKitContainer.Coordinator?
+}
+
+// MARK: - HTTP types
+
+struct IPCRequest {
+    var method: String
+    var path: String
+    var query: [String: String]
+    var headers: [String: String]
+    var body: Data
+}
+
+struct IPCResponse {
+    var status: Int
+    var contentType: String
+    var body: Data
+
+    static func json(_ object: Any, status: Int = 200) -> IPCResponse {
+        let data = (try? JSONSerialization.data(withJSONObject: object, options: [.prettyPrinted, .sortedKeys])) ?? Data("{}".utf8)
+        return IPCResponse(status: status, contentType: "application/json; charset=utf-8", body: data)
+    }
+
+    static func error(_ message: String, status: Int) -> IPCResponse {
+        json(["ok": false, "error": message], status: status)
+    }
+
+    func serialized() -> Data {
+        let reason: String
+        switch status {
+        case 200: reason = "OK"
+        case 202: reason = "Accepted"
+        case 400: reason = "Bad Request"
+        case 404: reason = "Not Found"
+        case 405: reason = "Method Not Allowed"
+        case 409: reason = "Conflict"
+        case 500: reason = "Internal Server Error"
+        default: reason = "OK"
+        }
+        var head = "HTTP/1.1 \(status) \(reason)\r\n"
+        head += "Content-Type: \(contentType)\r\n"
+        head += "Content-Length: \(body.count)\r\n"
+        head += "Cache-Control: no-store\r\n"
+        head += "Connection: close\r\n"
+        head += "\r\n"
+        var data = Data(head.utf8)
+        data.append(body)
+        return data
+    }
+}
+
+// MARK: - Server
+
+/// Minimal HTTP/1.1 server bound to 127.0.0.1 only, so local tools can drive AIcad and read snapshots.
+final class IPCServer: @unchecked Sendable {
+    static let shared = IPCServer()
+    static let defaultPort: UInt16 = 47821
+
+    private let queue = DispatchQueue(label: "com.rodgerwilson.aicad.ipc")
+    private var listener: NWListener?
+    private(set) var port: UInt16 = IPCServer.defaultPort
+    private var connections: [ObjectIdentifier: NWConnection] = [:]
+
+    private init() {}
+
+    static func configuredPort() -> UInt16 {
+        if let raw = ProcessInfo.processInfo.environment["AICAD_IPC_PORT"], let value = UInt16(raw.trimmingCharacters(in: .whitespaces)), value > 0 {
+            return value
+        }
+        let saved = UserDefaults.standard.integer(forKey: "aicad.ipcPort")
+        if saved > 0, saved <= 65535 {
+            return UInt16(saved)
+        }
+        return defaultPort
+    }
+
+    func start(port requested: UInt16? = nil) {
+        queue.async {
+            self.startLocked(port: requested ?? Self.configuredPort())
+        }
+    }
+
+    func stop() {
+        queue.async {
+            self.listener?.cancel()
+            self.listener = nil
+            for (_, connection) in self.connections {
+                connection.cancel()
+            }
+            self.connections.removeAll()
+        }
+    }
+
+    private func startLocked(port requested: UInt16) {
+        listener?.cancel()
+        listener = nil
+        guard let nwPort = NWEndpoint.Port(rawValue: requested) else { return }
+        let params = NWParameters.tcp
+        params.allowLocalEndpointReuse = true
+        params.requiredLocalEndpoint = NWEndpoint.hostPort(host: NWEndpoint.Host("127.0.0.1"), port: nwPort)
+        do {
+            let newListener = try NWListener(using: params)
+            newListener.newConnectionHandler = { [weak self] connection in
+                self?.accept(connection)
+            }
+            newListener.stateUpdateHandler = { state in
+                switch state {
+                case .ready:
+                    NSLog("AIcad IPC listening on 127.0.0.1:\(requested)")
+                case .failed(let error):
+                    NSLog("AIcad IPC failed: \(error)")
+                default:
+                    break
+                }
+            }
+            newListener.start(queue: queue)
+            listener = newListener
+            port = requested
+        } catch {
+            NSLog("AIcad IPC could not start: \(error)")
+        }
+    }
+
+    private func accept(_ connection: NWConnection) {
+        // Defense in depth: only serve loopback peers.
+        if case let .hostPort(host, _) = connection.endpoint {
+            let text = "\(host)"
+            if !(text.hasPrefix("127.") || text == "::1" || text.hasPrefix("::ffff:127.")) {
+                connection.cancel()
+                return
+            }
+        }
+        let id = ObjectIdentifier(connection)
+        connections[id] = connection
+        connection.stateUpdateHandler = { [weak self] state in
+            switch state {
+            case .failed, .cancelled:
+                self?.connections[id] = nil
+            default:
+                break
+            }
+        }
+        connection.start(queue: queue)
+        receive(connection, buffer: Data())
+    }
+
+    private func receive(_ connection: NWConnection, buffer: Data) {
+        connection.receive(minimumIncompleteLength: 1, maximumLength: 1 << 20) { [weak self] data, _, isComplete, error in
+            guard let self else { return }
+            var buffer = buffer
+            if let data { buffer.append(data) }
+
+            if let request = Self.parse(buffer) {
+                Task {
+                    let response = await IPCRouter.route(request)
+                    self.send(response, on: connection)
+                }
+                return
+            }
+            if buffer.count > 32 << 20 {
+                self.send(.error("Request too large", status: 400), on: connection)
+                return
+            }
+            if isComplete || error != nil {
+                connection.cancel()
+                return
+            }
+            self.receive(connection, buffer: buffer)
+        }
+    }
+
+    private func send(_ response: IPCResponse, on connection: NWConnection) {
+        connection.send(content: response.serialized(), completion: .contentProcessed { _ in
+            connection.cancel()
+        })
+    }
+
+    /// Returns a request once headers and the full Content-Length body have arrived.
+    static func parse(_ buffer: Data) -> IPCRequest? {
+        let separator = Data("\r\n\r\n".utf8)
+        guard let range = buffer.range(of: separator) else { return nil }
+        let headerData = buffer.subdata(in: buffer.startIndex..<range.lowerBound)
+        guard let headerText = String(data: headerData, encoding: .utf8) else { return nil }
+        let lines = headerText.components(separatedBy: "\r\n")
+        guard let requestLine = lines.first else { return nil }
+        let parts = requestLine.split(separator: " ")
+        guard parts.count >= 2 else { return nil }
+        let method = String(parts[0]).uppercased()
+        let target = String(parts[1])
+
+        var headers: [String: String] = [:]
+        for line in lines.dropFirst() {
+            guard let colon = line.firstIndex(of: ":") else { continue }
+            let name = line[..<colon].trimmingCharacters(in: .whitespaces).lowercased()
+            let value = line[line.index(after: colon)...].trimmingCharacters(in: .whitespaces)
+            headers[name] = value
+        }
+        let length = Int(headers["content-length"] ?? "0") ?? 0
+        let bodyStart = range.upperBound
+        let available = buffer.distance(from: bodyStart, to: buffer.endIndex)
+        if available < length { return nil }
+        let bodyEnd = buffer.index(bodyStart, offsetBy: length)
+        let body = buffer.subdata(in: bodyStart..<bodyEnd)
+
+        var path = target
+        var query: [String: String] = [:]
+        if let q = target.firstIndex(of: "?") {
+            path = String(target[..<q])
+            let queryString = String(target[target.index(after: q)...])
+            for pair in queryString.split(separator: "&") {
+                let kv = pair.split(separator: "=", maxSplits: 1).map(String.init)
+                let key = kv[0].removingPercentEncoding ?? kv[0]
+                let value = kv.count > 1 ? (kv[1].removingPercentEncoding ?? kv[1]) : ""
+                query[key] = value
+            }
+        }
+        if path.count > 1 && path.hasSuffix("/") { path.removeLast() }
+        return IPCRequest(method: method, path: path, query: query, headers: headers, body: body)
+    }
+}
+
+// MARK: - Router
+
+enum IPCRouter {
+    static func route(_ request: IPCRequest) async -> IPCResponse {
+        switch (request.method, request.path) {
+        case ("GET", "/health"), ("GET", "/status"), ("GET", "/"):
+            return await status()
+        case ("GET", "/messages"):
+            return await messages()
+        case ("POST", "/prompt"):
+            return await prompt(request)
+        case ("POST", "/scad"):
+            return await scad(request)
+        case ("POST", "/clear"):
+            return await clear()
+        case ("POST", "/review"):
+            return await review()
+        case ("POST", "/save"):
+            return await saveFile(request)
+        case ("POST", "/open"):
+            return await openFile(request)
+        case ("GET", "/render.png"):
+            return await renderPNG(request)
+        case ("POST", "/import"):
+            return await importModel(request)
+        case ("POST", "/pin"):
+            return await pin(request)
+        case ("POST", "/undo"):
+            return await stepHistory(undo: true)
+        case ("POST", "/redo"):
+            return await stepHistory(undo: false)
+        case ("GET", "/history"):
+            return await historyList()
+        case ("POST", "/history"):
+            return await jumpHistory(request)
+        case ("POST", "/pins/clear"):
+            return await clearPins()
+        case ("GET", "/tabs"):
+            return await listTabs()
+        case ("POST", "/tabs"):
+            return await createTab(request)
+        case ("POST", "/tabs/select"):
+            return await selectTab(request)
+        case ("POST", "/tabs/rename"):
+            return await renameTab(request)
+        case ("POST", "/tabs/duplicate"):
+            return await duplicateTab(request)
+        case ("POST", "/tabs/delete"):
+            return await deleteTab(request)
+        case (_, "/health"), (_, "/status"), (_, "/messages"), (_, "/prompt"), (_, "/scad"), (_, "/clear"), (_, "/render.png"):
+            return .error("Method \(request.method) is not allowed for \(request.path)", status: 405)
+        default:
+            return .error("Unknown endpoint \(request.path)", status: 404)
+        }
+    }
+
+    @MainActor
+    private static func store() -> CADStore? {
+        CADStore.shared
+    }
+
+    @MainActor
+    private static func statusObject(_ store: CADStore) -> [String: Any] {
+        var obj: [String: Any] = [
+            "ok": true,
+            "app": "AIcad",
+            "status": store.statusText,
+            "busy": store.isSending || store.isRendering,
+            "askingGrok": store.isSending,
+            "rendering": store.isRendering,
+            "model": store.settings.model,
+            "project": store.project.name,
+            "openSCADPath": store.settings.resolvedOpenSCADPath ?? NSNull(),
+            "hasAPIKey": store.settings.hasAPIKey,
+            "messageCount": store.messages.count,
+            "scadCode": store.project.scadCode,
+            "lastError": (store.compileError ?? store.chatError) ?? NSNull(),
+            "compileError": store.compileError ?? NSNull(),
+            "chatError": store.chatError ?? NSNull(),
+            "ipcPort": Int(IPCServer.shared.port),
+            "viewportAttached": ViewportRegistry.shared.view != nil,
+            "autoVisualReview": store.settings.autoVisualReview,
+            "activeStage": store.activeStage,
+            "liveReasoningChars": store.liveReasoning.count,
+            "liveReplyChars": store.liveReply.count,
+            "awaitingPin": store.awaitingPin,
+            "pinPrompt": store.pinPrompt ?? NSNull(),
+            "pinColor": store.laserColor,
+            "pinPlacementMode": store.pinPlacementMode,
+            "awaitingConfirmation": store.awaitingConfirmation,
+            "pins": store.pins.map(pinObject),
+            "historyCount": store.historyCount,
+            "historyIndex": store.historyIndex,
+            "canUndo": store.canUndo,
+            "canRedo": store.canRedo,
+            "importedAsset": store.importedAsset.map(assetObject) ?? NSNull(),
+            "bellEnabled": SoundNotifier.isEnabled,
+            "activeTabName": store.activeTabName,
+            "activeTabSlug": store.activeTabSlug,
+            "activeTabID": store.activeTabID.uuidString,
+            "tabCount": store.tabs.count
+        ]
+        if let stats = store.stats {
+            obj["sizeX"] = stats.sizeX
+            obj["sizeY"] = stats.sizeY
+            obj["sizeZ"] = stats.sizeZ
+            obj["triangleCount"] = stats.triangleCount
+            obj["renderSeconds"] = stats.duration
+            obj["stlFormat"] = stats.format
+        } else {
+            obj["sizeX"] = NSNull()
+            obj["sizeY"] = NSNull()
+            obj["sizeZ"] = NSNull()
+            obj["triangleCount"] = NSNull()
+        }
+        return obj
+    }
+
+
+    static func pinObject(_ pin: PinPoint) -> [String: Any] {
+        [
+            "id": pin.id.uuidString,
+            "label": pin.label,
+            "x": pin.x, "y": pin.y, "z": pin.z,
+            "normalX": pin.normalX, "normalY": pin.normalY, "normalZ": pin.normalZ,
+            "color": pin.color
+        ]
+    }
+
+    static func assetObject(_ asset: ImportedAssetInfo) -> [String: Any] {
+        [
+            "fileName": asset.fileName,
+            "originalName": asset.originalName,
+            "format": asset.originalFormat,
+            "rawMinX": asset.rawMinX, "rawMinY": asset.rawMinY, "rawMinZ": asset.rawMinZ,
+            "rawMaxX": asset.rawMaxX, "rawMaxY": asset.rawMaxY, "rawMaxZ": asset.rawMaxZ,
+            "sizeX": asset.sizeX, "sizeY": asset.sizeY, "sizeZ": asset.sizeZ,
+            "centerX": asset.centerX, "centerY": asset.centerY,
+            "triangleCount": asset.triangleCount,
+            "normalizedBounds": asset.normalizedBoundsText
+        ]
+    }
+
+    private static func number(_ value: Any?) -> Double? {
+        if let d = value as? Double { return d }
+        if let i = value as? Int { return Double(i) }
+        if let s = value as? String { return Double(s) }
+        return nil
+    }
+
+    private static func waitUntilIdle() async {
+        try? await Task.sleep(nanoseconds: 400_000_000)
+        for _ in 0..<1200 {
+            let busy = await MainActor.run { store()?.isBusy ?? false }
+            if !busy { break }
+            try? await Task.sleep(nanoseconds: 500_000_000)
+        }
+    }
+
+    private static func importModel(_ request: IPCRequest) async -> IPCResponse {
+        guard let body = jsonBody(request), let path = body["path"] as? String, !path.isEmpty else {
+            return .error("Body must be JSON with a \"path\" string", status: 400)
+        }
+        let url = URL(fileURLWithPath: path)
+        guard FileManager.default.fileExists(atPath: url.path) else {
+            return .error("File not found: \(path)", status: 404)
+        }
+        let info = await MainActor.run { store() }
+        guard info != nil else { return .error("AIcad store is not ready", status: 500) }
+        let asset = await CADStore.shared?.importModel(from: url)
+        return await MainActor.run {
+            guard let store = store() else { return .error("AIcad store is not ready", status: 500) }
+            var obj = statusObject(store)
+            obj["imported"] = asset != nil
+            obj["ok"] = asset != nil && store.compileError == nil
+            if let asset { obj["bounds"] = assetObject(asset) }
+            return .json(obj, status: asset == nil ? 422 : 200)
+        }
+    }
+
+    private static func pin(_ request: IPCRequest) async -> IPCResponse {
+        guard let body = jsonBody(request),
+              let x = number(body["x"]), let y = number(body["y"]), let z = number(body["z"]) else {
+            return .error("Body must be JSON with numeric x, y, z", status: 400)
+        }
+        let label = body["label"] as? String
+        let nx = number(body["normalX"]) ?? 0
+        let ny = number(body["normalY"]) ?? 0
+        let nz = number(body["normalZ"]) ?? 1
+        let send = (body["sendToGrok"] as? Bool) ?? false
+        var color: String? = nil
+        if let raw = body["color"], !(raw is NSNull) {
+            guard let value = raw as? String, LaserColor.isSupported(value) else {
+                return .error("color must be one of: " + LaserColor.all.joined(separator: ", "), status: 400)
+            }
+            color = LaserColor.normalize(value)
+        }
+        guard let store = await MainActor.run(body: { store() }) else {
+            return .error("AIcad store is not ready", status: 500)
+        }
+        let placed = await store.placePin(label: label, x: x, y: y, z: z, normalX: nx, normalY: ny, normalZ: nz, sendToGrok: send, color: color)
+        return await MainActor.run {
+            var obj = statusObject(store)
+            obj["pin"] = pinObject(placed)
+            return .json(obj)
+        }
+    }
+
+    private static func stepHistory(undo: Bool) async -> IPCResponse {
+        await MainActor.run {
+            if undo { store()?.undo() } else { store()?.redo() }
+        }
+        await waitUntilIdle()
+        return await MainActor.run {
+            guard let store = store() else { return .error("AIcad store is not ready", status: 500) }
+            return .json(statusObject(store))
+        }
+    }
+
+    private static func jumpHistory(_ request: IPCRequest) async -> IPCResponse {
+        guard let body = jsonBody(request), let index = number(body["index"]) else {
+            return .error("Body must be JSON with an \"index\" number", status: 400)
+        }
+        await MainActor.run { store()?.jumpToHistory(Int(index)) }
+        await waitUntilIdle()
+        return await MainActor.run {
+            guard let store = store() else { return .error("AIcad store is not ready", status: 500) }
+            return .json(statusObject(store))
+        }
+    }
+
+    private static func clearPins() async -> IPCResponse {
+        await MainActor.run {
+            guard let store = store() else { return .error("AIcad store is not ready", status: 500) }
+            store.clearPins()
+            return .json(statusObject(store))
+        }
+    }
+
+    private static func historyList() async -> IPCResponse {
+        await MainActor.run {
+            guard let store = store() else { return .error("AIcad store is not ready", status: 500) }
+            let formatter = ISO8601DateFormatter()
+            let items: [[String: Any]] = store.history.entries.enumerated().map { i, entry in
+                [
+                    "index": i,
+                    "id": entry.id.uuidString,
+                    "timestamp": formatter.string(from: entry.timestamp),
+                    "summary": entry.summary,
+                    "messageCount": entry.messageCount,
+                    "pinCount": entry.pins.count,
+                    "scadChars": entry.scadCode.count,
+                    "current": i == store.history.index
+                ]
+            }
+            return .json([
+                "ok": true,
+                "historyIndex": store.history.index,
+                "historyCount": store.history.entries.count,
+                "canUndo": store.canUndo,
+                "canRedo": store.canRedo,
+                "history": items
+            ])
+        }
+    }
+
+
+    private static func listTabs() async -> IPCResponse {
+        await MainActor.run {
+            guard let store = store() else { return .error("AIcad store is not ready", status: 500) }
+            return .json([
+                "ok": true,
+                "activeTabID": store.activeTabID.uuidString,
+                "activeTabName": store.activeTabName,
+                "activeTabSlug": store.activeTabSlug,
+                "tabCount": store.tabs.count,
+                "tabs": store.tabSummaries()
+            ])
+        }
+    }
+
+    private static func tabKey(_ body: [String: Any]) -> String? {
+        for key in ["id", "tab", "name", "slug"] {
+            if let value = body[key] as? String, !value.isEmpty { return value }
+        }
+        return nil
+    }
+
+    private static func createTab(_ request: IPCRequest) async -> IPCResponse {
+        let body = jsonBody(request) ?? [:]
+        let name = body["name"] as? String
+        let select = (body["select"] as? Bool) ?? true
+        guard let store = await MainActor.run(body: { store() }) else { return .error("AIcad store is not ready", status: 500) }
+        let created: ProjectTab = await MainActor.run {
+            let tab = store.addTab(name: name, select: false)
+            return tab
+        }
+        if select {
+            await store.selectTab(id: created.id)
+        }
+        return await MainActor.run {
+            var obj = statusObject(store)
+            obj["tab"] = store.tabSummaries().first { ($0["id"] as? String) == created.id.uuidString } ?? NSNull()
+            obj["tabs"] = store.tabSummaries()
+            return .json(obj)
+        }
+    }
+
+    private static func selectTab(_ request: IPCRequest) async -> IPCResponse {
+        guard let body = jsonBody(request), let key = tabKey(body) else {
+            return .error("Body must be JSON with a tab name, slug, or id", status: 400)
+        }
+        guard let store = await MainActor.run(body: { store() }) else { return .error("AIcad store is not ready", status: 500) }
+        let id: UUID? = await MainActor.run { store.findTab(key)?.id }
+        guard let id else { return .error("No tab matches \(key)", status: 404) }
+        await store.selectTab(id: id)
+        return await MainActor.run {
+            var obj = statusObject(store)
+            obj["tabs"] = store.tabSummaries()
+            return .json(obj)
+        }
+    }
+
+    private static func renameTab(_ request: IPCRequest) async -> IPCResponse {
+        guard let body = jsonBody(request), let key = tabKey(body),
+              let name = (body["newName"] as? String) ?? (body["to"] as? String) ?? ((body["id"] != nil || body["tab"] != nil || body["slug"] != nil) ? body["name"] as? String : nil),
+              !name.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty else {
+            return .error("Body must identify the tab and include the new name, e.g. id plus name", status: 400)
+        }
+        return await MainActor.run {
+            guard let store = store() else { return .error("AIcad store is not ready", status: 500) }
+            guard let tab = store.findTab(key) else { return .error("No tab matches \(key)", status: 404) }
+            let ok = store.renameTab(id: tab.id, to: name)
+            var obj = statusObject(store)
+            obj["ok"] = ok
+            obj["tabs"] = store.tabSummaries()
+            return .json(obj, status: ok ? 200 : 400)
+        }
+    }
+
+    private static func duplicateTab(_ request: IPCRequest) async -> IPCResponse {
+        let body = jsonBody(request) ?? [:]
+        guard let store = await MainActor.run(body: { store() }) else { return .error("AIcad store is not ready", status: 500) }
+        let id: UUID? = await MainActor.run {
+            if let key = tabKey(body) { return store.findTab(key)?.id }
+            return store.activeTabID
+        }
+        guard let id else { return .error("No matching tab", status: 404) }
+        let copy = await MainActor.run { store.duplicateTab(id: id) }
+        if let copy, (body["select"] as? Bool) ?? false {
+            await store.selectTab(id: copy.id)
+        }
+        return await MainActor.run {
+            var obj = statusObject(store)
+            obj["tabs"] = store.tabSummaries()
+            return .json(obj)
+        }
+    }
+
+    private static func deleteTab(_ request: IPCRequest) async -> IPCResponse {
+        guard let body = jsonBody(request), let key = tabKey(body) else {
+            return .error("Body must be JSON with a tab name, slug, or id", status: 400)
+        }
+        guard let store = await MainActor.run(body: { store() }) else { return .error("AIcad store is not ready", status: 500) }
+        let id: UUID? = await MainActor.run { store.findTab(key)?.id }
+        guard let id else { return .error("No tab matches \(key)", status: 404) }
+        let count = await MainActor.run { store.tabs.count }
+        guard count > 1 else { return .error("A project always keeps at least one tab", status: 409) }
+        await store.deleteTab(id: id)
+        return await MainActor.run {
+            var obj = statusObject(store)
+            obj["tabs"] = store.tabSummaries()
+            return .json(obj)
+        }
+    }
+
+    private static func status() async -> IPCResponse {
+        await MainActor.run {
+            guard let store = store() else { return .error("AIcad store is not ready", status: 500) }
+            return .json(statusObject(store))
+        }
+    }
+
+    private static func messages() async -> IPCResponse {
+        await MainActor.run {
+            guard let store = store() else { return .error("AIcad store is not ready", status: 500) }
+            let formatter = ISO8601DateFormatter()
+            let list: [[String: Any]] = store.messages.map { message in
+                [
+                    "id": message.id.uuidString,
+                    "role": message.role.rawValue,
+                    "text": message.text,
+                    "date": formatter.string(from: message.date),
+                    "isError": message.isError,
+                    "appliedCode": message.appliedCode
+                ]
+            }
+            return .json(["ok": true, "count": list.count, "messages": list])
+        }
+    }
+
+    private static func jsonBody(_ request: IPCRequest) -> [String: Any]? {
+        guard !request.body.isEmpty else { return [:] }
+        return (try? JSONSerialization.jsonObject(with: request.body)) as? [String: Any]
+    }
+
+    private static func prompt(_ request: IPCRequest) async -> IPCResponse {
+        guard let body = jsonBody(request) else { return .error("Body must be a JSON object", status: 400) }
+        guard let prompt = (body["prompt"] as? String)?.trimmingCharacters(in: .whitespacesAndNewlines), !prompt.isEmpty else {
+            return .error("Missing \"prompt\"", status: 400)
+        }
+        let wait = (body["wait"] as? Bool) ?? true
+
+        let started: Bool = await MainActor.run {
+            guard let store = store() else { return false }
+            if store.isSending { return false }
+            store.messages.append(ChatMessage(role: .user, text: prompt))
+            return true
+        }
+        guard started else { return .error("AIcad is busy with another Grok request", status: 409) }
+
+        if !wait {
+            Task { @MainActor in
+                await CADStore.shared?.askGrok()
+            }
+            return await MainActor.run {
+                var obj = store().map(statusObject) ?? [:]
+                obj["accepted"] = true
+                return .json(obj, status: 202)
+            }
+        }
+
+        let before = await MainActor.run { store()?.messages.count ?? 0 }
+        await MainActor.run { store()?.isSending = true }
+        await CADStore.shared_askGrok()
+        return await MainActor.run {
+            guard let store = store() else { return .error("AIcad store is not ready", status: 500) }
+            var obj = statusObject(store)
+            let replies = store.messages.dropFirst(max(0, before - 1)).filter { $0.role == .assistant }
+            let reply = replies.last
+            obj["reply"] = reply?.text ?? NSNull()
+            obj["appliedCode"] = reply?.appliedCode ?? false
+            let failed = (reply?.isError ?? false) || store.compileError != nil
+            obj["ok"] = !failed
+            return .json(obj, status: failed && (reply?.isError ?? false) ? 502 : 200)
+        }
+    }
+
+    private static func scad(_ request: IPCRequest) async -> IPCResponse {
+        guard let body = jsonBody(request), let code = body["code"] as? String else {
+            return .error("Body must be JSON with a \"code\" string", status: 400)
+        }
+        await MainActor.run {
+            guard let store = store() else { return }
+            store.project.scadCode = code
+            store.project.isDirty = true
+            store.showCodeDrawer = true
+        }
+        await CADStore.shared_render()
+        return await MainActor.run {
+            guard let store = store() else { return .error("AIcad store is not ready", status: 500) }
+            var obj = statusObject(store)
+            obj["ok"] = store.compileError == nil
+            return .json(obj)
+        }
+    }
+
+    private static func clear() async -> IPCResponse {
+        await MainActor.run {
+            guard let store = store() else { return .error("AIcad store is not ready", status: 500) }
+            store.newProject()
+            return .json(statusObject(store))
+        }
+    }
+
+
+    private static func review() async -> IPCResponse {
+        let started: Bool = await MainActor.run {
+            guard let store = store(), !store.isBusy, store.mesh != nil else { return false }
+            return true
+        }
+        guard started else { return .error("Nothing to review, or AIcad is busy", status: 409) }
+        await CADStore.shared_review()
+        return await MainActor.run {
+            guard let store = store() else { return .error("AIcad store is not ready", status: 500) }
+            var obj = statusObject(store)
+            obj["messages"] = store.messages.suffix(2).map { ["role": $0.role.rawValue, "text": $0.text] }
+            return .json(obj)
+        }
+    }
+
+
+    private static func saveFile(_ request: IPCRequest) async -> IPCResponse {
+        guard let body = jsonBody(request), let path = body["path"] as? String, !path.isEmpty else {
+            return .error("Body must be JSON with a \"path\" string", status: 400)
+        }
+        return await MainActor.run {
+            guard let store = store() else { return .error("AIcad store is not ready", status: 500) }
+            store.save(to: URL(fileURLWithPath: path))
+            var obj = statusObject(store)
+            obj["sidecar"] = AIcadSessionContext.sidecarURL(for: URL(fileURLWithPath: path)).path
+            return .json(obj)
+        }
+    }
+
+    private static func openFile(_ request: IPCRequest) async -> IPCResponse {
+        guard let body = jsonBody(request), let path = body["path"] as? String, !path.isEmpty else {
+            return .error("Body must be JSON with a \"path\" string", status: 400)
+        }
+        await MainActor.run { store()?.openFile(at: URL(fileURLWithPath: path)) }
+        try? await Task.sleep(nanoseconds: 500_000_000)
+        for _ in 0..<120 {
+            let busy = await MainActor.run { store()?.isRendering ?? false }
+            if !busy { break }
+            try? await Task.sleep(nanoseconds: 500_000_000)
+        }
+        return await MainActor.run {
+            guard let store = store() else { return .error("AIcad store is not ready", status: 500) }
+            return .json(statusObject(store))
+        }
+    }
+
+    private static func renderPNG(_ request: IPCRequest) async -> IPCResponse {
+        let width = request.query["width"].flatMap { Int($0) }
+        let height = request.query["height"].flatMap { Int($0) }
+        let angle = request.query["angle"]?.lowercased()
+        let yaw = request.query["yaw"].flatMap { Double($0) }
+        let pitch = request.query["pitch"].flatMap { Double($0) }
+
+        let snapshot: Data? = await MainActor.run {
+            ViewportSnapshot.png(width: width, height: height, angle: angle, yaw: yaw, pitch: pitch)
+        }
+        if let snapshot {
+            return IPCResponse(status: 200, contentType: "image/png", body: snapshot)
+        }
+
+        // Fallback: render with the OpenSCAD CLI if no viewport is attached.
+        let (code, binary) = await MainActor.run { () -> (String, String?) in
+            guard let store = store() else { return ("", nil) }
+            return (store.project.scadCode, store.settings.resolvedOpenSCADPath)
+        }
+        guard !code.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty else {
+            return .error("No viewport is attached and there is no model to render", status: 404)
+        }
+        do {
+            let png = try await OpenSCADEngine.renderPNG(scad: code, binary: binary, width: width ?? 1200, height: height ?? 900, angle: angle)
+            return IPCResponse(status: 200, contentType: "image/png", body: png)
+        } catch {
+            return .error("Snapshot failed: \(error.localizedDescription)", status: 500)
+        }
+    }
+}
+
+extension CADStore {
+    /// Helpers so the router can call MainActor methods from its async context.
+    static func shared_askGrok() async {
+        guard let store = await MainActor.run(body: { CADStore.shared }) else { return }
+        await store.askGrok()
+    }
+
+    static func shared_review() async {
+        guard let store = await MainActor.run(body: { CADStore.shared }) else { return }
+        await store.visualReview(automatic: false)
+    }
+
+    static func shared_render() async {
+        guard let store = await MainActor.run(body: { CADStore.shared }) else { return }
+        await store.renderCurrent()
+        store.recordManualEditIfNeeded()
+    }
+}
+
+// MARK: - Snapshot
+
+@MainActor
+enum ViewportSnapshot {
+    static func png(width: Int?, height: Int?, angle: String?, yaw: Double?, pitch: Double?) -> Data? {
+        guard let view = ViewportRegistry.shared.view, let scene = view.scene else { return nil }
+        let coordinator = ViewportRegistry.shared.coordinator
+
+        let savedPointOfView = view.pointOfView
+        let savedTransform = savedPointOfView?.transform
+        var tempCamera: SCNNode?
+
+        if angle != nil || yaw != nil || pitch != nil {
+            let camera = SCNNode()
+            camera.camera = savedPointOfView?.camera?.copy() as? SCNCamera ?? SCNCamera()
+            scene.rootNode.addChildNode(camera)
+            position(camera, angle: angle, yaw: yaw, pitch: pitch, coordinator: coordinator)
+            view.pointOfView = camera
+            tempCamera = camera
+        }
+
+        let w = max(64, min(width ?? Int(max(view.bounds.width, 1)), 4096))
+        let h = max(64, min(height ?? Int(max(view.bounds.height, 1)), 4096))
+
+        var image: NSImage?
+        if let device = view.device ?? MTLCreateSystemDefaultDevice() {
+            let renderer = SCNRenderer(device: device, options: nil)
+            renderer.scene = scene
+            renderer.pointOfView = view.pointOfView
+            image = renderer.snapshot(atTime: 0, with: CGSize(width: w, height: h), antialiasingMode: .multisampling4X)
+        }
+        if image == nil {
+            image = view.snapshot()
+        }
+
+        if let tempCamera {
+            view.pointOfView = savedPointOfView
+            if let savedPointOfView, let savedTransform {
+                savedPointOfView.transform = savedTransform
+            }
+            tempCamera.removeFromParentNode()
+        }
+
+        guard let image else { return nil }
+        return pngData(image)
+    }
+
+    /// Places a camera around the model. SceneKit is Y-up; the OpenSCAD Z axis points up.
+    private static func position(_ camera: SCNNode, angle: String?, yaw: Double?, pitch: Double?, coordinator: SceneKitContainer.Coordinator?) {
+        let radius = CGFloat(coordinator?.modelRadius ?? 40)
+        let distance = max(80, radius * 3.2)
+        let target = SCNVector3(0, CGFloat(coordinator?.modelCenterHeight ?? 0), 0)
+
+        var yawDeg: Double
+        var pitchDeg: Double
+        switch angle ?? "" {
+        case "front": yawDeg = 0; pitchDeg = 0
+        case "back": yawDeg = 180; pitchDeg = 0
+        case "side", "right": yawDeg = 90; pitchDeg = 0
+        case "left": yawDeg = -90; pitchDeg = 0
+        case "top": yawDeg = 0; pitchDeg = 89
+        case "bottom": yawDeg = 0; pitchDeg = -89
+        case "iso", "": yawDeg = 40; pitchDeg = 28
+        default: yawDeg = 40; pitchDeg = 28
+        }
+        if let yaw { yawDeg = yaw }
+        if let pitch { pitchDeg = pitch }
+
+        let yawRad = yawDeg * .pi / 180
+        let pitchRad = max(-89, min(89, pitchDeg)) * .pi / 180
+        // yaw 0 looks from the front, which is OpenSCAD -Y, mapped to SceneKit +Z.
+        let x = distance * CGFloat(sin(yawRad) * cos(pitchRad))
+        let z = distance * CGFloat(cos(yawRad) * cos(pitchRad))
+        let y = CGFloat(target.y) + distance * CGFloat(sin(pitchRad))
+        camera.position = SCNVector3(x, y, z)
+        camera.look(at: target)
+    }
+
+    static func pngData(_ image: NSImage) -> Data? {
+        guard let tiff = image.tiffRepresentation, let rep = NSBitmapImageRep(data: tiff) else { return nil }
+        return rep.representation(using: .png, properties: [:])
+    }
+}

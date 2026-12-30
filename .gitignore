@@ -1,0 +1,22 @@
+# Swift / Xcode build artifacts
+.build/
+.swiftpm/
+*.xcodeproj/
+*.xcworkspace/
+DerivedData/
+AIcad.app/
+
+# macOS
+.DS_Store
+.AppleDouble
+.LSOverride
+._*
+
+# Secrets & keys
+.env
+.env.*
+*.key
+*.keys
+*.pem
+*secret*
+*credentials*

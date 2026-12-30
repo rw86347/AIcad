@@ -1,0 +1,422 @@
+import Foundation
+import AppKit
+import UniformTypeIdentifiers
+
+extension CADStore {
+    static let importableExtensions: Set<String> = ["stl", "3mf", "off", "amf", "svg", "dxf", "obj"]
+
+    // MARK: - Project directory and assets
+
+    /// Folder that holds assets/ for the current project.
+    var projectDirectory: URL {
+        if let url = project.fileURL {
+            return url.deletingLastPathComponent()
+        }
+        return untitledDirectory ?? ensureUntitledDirectory()
+    }
+
+    var assetsDirectory: URL {
+        projectDirectory.appendingPathComponent("assets", isDirectory: true)
+    }
+
+    func ensureUntitledDirectory() -> URL {
+        if let untitledDirectory { return untitledDirectory }
+        let base = FileManager.default.urls(for: .applicationSupportDirectory, in: .userDomainMask).first
+            ?? FileManager.default.temporaryDirectory
+        let dir = base.appendingPathComponent("AIcad", isDirectory: true)
+            .appendingPathComponent("Untitled-" + UUID().uuidString, isDirectory: true)
+        try? FileManager.default.createDirectory(at: dir, withIntermediateDirectories: true)
+        untitledDirectory = dir
+        return dir
+    }
+
+    /// Copies assets/ beside the saved .scad so relative import paths stay portable.
+    func copyAssets(from source: URL? = nil, beside scadURL: URL) {
+        let fm = FileManager.default
+        let source = source ?? assetsDirectory
+        let dest = scadURL.deletingLastPathComponent().appendingPathComponent("assets", isDirectory: true)
+        guard fm.fileExists(atPath: source.path) else { return }
+        if source.standardizedFileURL == dest.standardizedFileURL { return }
+        try? fm.createDirectory(at: dest, withIntermediateDirectories: true)
+        guard let items = try? fm.contentsOfDirectory(at: source, includingPropertiesForKeys: nil) else { return }
+        for item in items {
+            let target = dest.appendingPathComponent(item.lastPathComponent)
+            if fm.fileExists(atPath: target.path) { try? fm.removeItem(at: target) }
+            try? fm.copyItem(at: item, to: target)
+        }
+    }
+
+    // MARK: - History
+
+    var canUndo: Bool { history.canUndo }
+    var canRedo: Bool { history.canRedo }
+    var historyCount: Int { history.entries.count }
+    var historyIndex: Int { history.index }
+
+    func pushHistory(_ summary: String) {
+        let entry = HistoryEntry(
+            summary: summary,
+            scadCode: project.scadCode,
+            pins: pins,
+            importedAsset: importedAsset,
+            messageCount: messages.count
+        )
+        if let current = history.current,
+           current.scadCode == entry.scadCode,
+           current.pins == entry.pins,
+           current.importedAsset == entry.importedAsset {
+            return
+        }
+        history.push(entry)
+        project.isDirty = true
+    }
+
+    func recordManualEditIfNeeded() {
+        guard compileError == nil else { return }
+        if history.current?.scadCode != project.scadCode {
+            pushHistory("Manual code edit")
+        }
+    }
+
+    func undo() {
+        guard let entry = history.undo() else { return }
+        restore(entry, label: "Undo")
+    }
+
+    func redo() {
+        guard let entry = history.redo() else { return }
+        restore(entry, label: "Redo")
+    }
+
+    func jumpToHistory(_ index: Int) {
+        guard let entry = history.jump(to: index) else { return }
+        restore(entry, label: "History")
+    }
+
+    private func restore(_ entry: HistoryEntry, label: String) {
+        project.scadCode = entry.scadCode
+        pins = entry.pins
+        importedAsset = entry.importedAsset
+        if entry.messageCount >= 0 && entry.messageCount <= messages.count {
+            messages = Array(messages.prefix(entry.messageCount))
+        }
+        awaitingConfirmation = false
+        awaitingPin = false
+        pinPlacementMode = false
+        pinPrompt = nil
+        pinRevision += 1
+        project.isDirty = true
+        statusText = "\(label): \(entry.summary)"
+        Task { await renderCurrent() }
+    }
+
+    /// Undo the last AI edit and invite the user to say what to change.
+    func undoAndAdjust() {
+        awaitingConfirmation = false
+        if canUndo { undo() }
+        messages.append(ChatMessage(role: .assistant, text: "I undid that change. What should I adjust?"))
+        statusText = "Undid the last change. Tell Grok what to adjust."
+        NotificationCenter.default.post(name: .aicadFocusChat, object: nil)
+    }
+
+    func confirmLooksGood() {
+        awaitingConfirmation = false
+        statusText = "Confirmed"
+    }
+
+    // MARK: - Import
+
+    func importModelPanel() {
+        let panel = NSOpenPanel()
+        panel.title = "Import 3D Model"
+        panel.canChooseFiles = true
+        panel.canChooseDirectories = false
+        panel.allowsMultipleSelection = false
+        panel.allowsOtherFileTypes = true
+        panel.allowedContentTypes = Self.importableExtensions.compactMap { UTType(filenameExtension: $0) }
+        guard panel.runModal() == .OK, let url = panel.url else { return }
+        Task { await importModel(from: url) }
+    }
+
+    @discardableResult
+    func importModel(from source: URL) async -> ImportedAssetInfo? {
+        let ext = source.pathExtension.lowercased()
+        guard Self.importableExtensions.contains(ext) else {
+            chatError = "Unsupported model format: .\(ext). Use STL, 3MF, OFF, AMF, SVG, DXF, or OBJ."
+            return nil
+        }
+        beginStage("Importing \(source.lastPathComponent)…")
+        isRendering = true
+        defer {
+            isRendering = false
+            endActivity()
+        }
+
+        if project.fileURL == nil { _ = ensureUntitledDirectory() }
+        let fm = FileManager.default
+        let assets = assetsDirectory
+        do {
+            try fm.createDirectory(at: assets, withIntermediateDirectories: true)
+        } catch {
+            chatError = "Could not create assets folder: \(error.localizedDescription)"
+            return nil
+        }
+
+        let base = source.deletingPathExtension().lastPathComponent
+        let safeBase = base.map { ch -> Character in
+            ch.isLetter || ch.isNumber || ch == "-" || ch == "_" ? ch : "_"
+        }
+        var storedName = String(safeBase)
+        var meshData: Data?
+
+        do {
+            if ext == "obj" {
+                let text = try String(contentsOf: source, encoding: .utf8)
+                meshData = try OBJConverter.binarySTL(fromOBJ: text)
+                storedName += ".stl"
+                let originalCopy = assets.appendingPathComponent(String(safeBase) + ".obj")
+                if source.standardizedFileURL != originalCopy.standardizedFileURL {
+                    if fm.fileExists(atPath: originalCopy.path) { try? fm.removeItem(at: originalCopy) }
+                    try? fm.copyItem(at: source, to: originalCopy)
+                }
+                try meshData!.write(to: assets.appendingPathComponent(storedName), options: .atomic)
+            } else {
+                storedName += "." + ext
+                let dest = assets.appendingPathComponent(storedName)
+                if source.standardizedFileURL != dest.standardizedFileURL {
+                    if fm.fileExists(atPath: dest.path) { try fm.removeItem(at: dest) }
+                    try fm.copyItem(at: source, to: dest)
+                }
+            }
+        } catch {
+            chatError = "Could not import \(source.lastPathComponent): \(error.localizedDescription)"
+            return nil
+        }
+
+        let storedURL = assets.appendingPathComponent(storedName)
+        var measured: STLMesh?
+        if storedName.lowercased().hasSuffix(".stl") {
+            measured = try? STLParser.parse(Data(contentsOf: storedURL))
+        }
+        if measured == nil {
+            measured = await measureWithOpenSCAD(file: storedURL)
+        }
+        guard let measured else {
+            chatError = "Could not measure \(source.lastPathComponent)."
+            return nil
+        }
+
+        let b = measured.bounds
+        let info = ImportedAssetInfo(
+            fileName: storedName,
+            originalName: source.lastPathComponent,
+            originalFormat: ext,
+            rawMinX: Double(b.minX),
+            rawMinY: Double(b.minY),
+            rawMinZ: Double(b.minZ),
+            rawMaxX: Double(b.maxX),
+            rawMaxY: Double(b.maxY),
+            rawMaxZ: Double(b.maxZ),
+            triangleCount: measured.triangleCount
+        )
+        importedAsset = info
+        project.scadCode = info.starterSCAD()
+        project.isDirty = true
+        pins = []
+        pinRevision += 1
+        messages.append(ChatMessage(
+            role: .assistant,
+            text: "Imported \(source.lastPathComponent) (\(info.dimensionsText), \(info.triangleCount) triangles). It is centered on X/Y and rests on Z = 0. Normalized bounds: \(info.normalizedBoundsText). Tell me what to add or subtract."
+        ))
+        isRendering = false
+        await renderCurrent()
+        await makeContactSheet()
+        pushHistory("Imported \(source.lastPathComponent)")
+        statusText = "Imported \(source.lastPathComponent) — \(info.dimensionsText)"
+        return info
+    }
+
+    /// Compiles import("<file>") to STL so non-STL formats can be measured.
+    private func measureWithOpenSCAD(file: URL) async -> STLMesh? {
+        let escaped = file.path.replacingOccurrences(of: "\\", with: "\\\\").replacingOccurrences(of: "\"", with: "\\\"")
+        let binary = settings.resolvedOpenSCADPath
+        if let result = try? await OpenSCADEngine.compile(scad: "import(\"\(escaped)\", convexity = 10);", binary: binary) {
+            return result.mesh
+        }
+        // 2D formats such as SVG and DXF need an extrusion before they can become an STL.
+        if let result = try? await OpenSCADEngine.compile(scad: "linear_extrude(height = 1) import(\"\(escaped)\");", binary: binary) {
+            return result.mesh
+        }
+        return nil
+    }
+
+    func makeContactSheet() async {
+        try? await Task.sleep(nanoseconds: 400_000_000)
+        let views: [(String, String)] = [("Front", "front"), ("Side", "side"), ("Top", "top"), ("Isometric", "iso")]
+        var images: [(String, NSImage)] = []
+        for (label, angle) in views {
+            var data = ViewportSnapshot.png(width: 480, height: 360, angle: angle, yaw: nil, pitch: nil)
+            if data == nil {
+                data = try? await OpenSCADEngine.renderPNG(
+                    scad: project.scadCode,
+                    binary: settings.resolvedOpenSCADPath,
+                    width: 480,
+                    height: 360,
+                    angle: angle,
+                    assetsDirectory: assetsDirectory
+                )
+            }
+            if let data, let image = NSImage(data: data) {
+                images.append((label, image))
+            }
+        }
+        contactSheetPNG = ContactSheet.make(views: images)
+    }
+
+    /// Extra context sent to Grok: imported model, bounds, pins.
+    func grokContextText() -> String? {
+        var parts: [String] = []
+        if let asset = importedAsset {
+            parts.append("""
+            An external model has been imported as the base object: \(asset.originalName).
+            Size: \(asset.dimensionsText). Triangles: \(asset.triangleCount).
+            Normalized bounds in the current model: \(asset.normalizedBoundsText).
+            NEVER recreate this imported object. Keep module imported_part() and its import("assets/\(asset.fileName)") unchanged.
+            Only add geometry to it inside union() and subtract geometry from it inside difference() or intersection().
+            The attached contact sheet shows Front, Side, Top, and Isometric views of the imported object.
+            """)
+        }
+        if !pins.isEmpty {
+            let lines = pins.enumerated().map { i, pin in
+                "\(pin.displayName): OpenSCAD position \(pin.coordinateText), surface normal \(pin.normalText)"
+            }
+            parts.append("Laser dots placed by the user on the 3D model (OpenSCAD millimeters):\n" + lines.joined(separator: "\n"))
+        }
+        parts.append(otherTabsContextText())
+        return parts.isEmpty ? nil : parts.joined(separator: "\n\n")
+    }
+
+    // MARK: - Pins
+
+    var placement: ModelCoordinates.Placement {
+        if let mesh { return ModelCoordinates.Placement.from(bounds: mesh.bounds) }
+        return ModelCoordinates.Placement(cx: 0, cy: 0, minZ: 0)
+    }
+
+    func beginManualPinMode() {
+        pinPlacementMode.toggle()
+        if pinPlacementMode {
+            if !awaitingPin {
+                laserColor = manualLaserChoice ?? LaserColor.nextAutomatic(for: pins)
+                pinPrompt = "Click on the 3D model."
+            }
+        } else if !awaitingPin {
+            pinPrompt = nil
+        }
+    }
+
+    /// Selects a fixed manual color, or restores auto-cycling when nil.
+    func selectLaserColor(_ color: String?) {
+        guard !awaitingPin else { return }
+        manualLaserChoice = color.map { LaserColor.normalize($0) }
+        laserColor = manualLaserChoice ?? LaserColor.nextAutomatic(for: pins)
+        if !pinPlacementMode {
+            pinPlacementMode = true
+            pinPrompt = "Click on the 3D model."
+        }
+    }
+
+    func cancelPinMode() {
+        let wasAwaiting = awaitingPin
+        awaitingPin = false
+        pinPlacementMode = false
+        pinPrompt = nil
+        pendingPinLabel = nil
+        if wasAwaiting {
+            messages.append(ChatMessage(role: .user, text: "Laser dot placement cancelled."))
+            statusText = "Laser dot placement cancelled"
+        }
+    }
+
+    func clearPins() {
+        guard !pins.isEmpty else { return }
+        pins = []
+        pinRevision += 1
+        pushHistory("Cleared laser dots")
+    }
+
+    /// Places a pin given in OpenSCAD millimeters.
+    @discardableResult
+    func placePin(label: String?, x: Double, y: Double, z: Double, normalX: Double, normalY: Double, normalZ: Double, sendToGrok: Bool, color: String? = nil) async -> PinPoint {
+        let chosen = LaserColor.normalize(color ?? ((awaitingPin || pinPlacementMode) ? laserColor : "red"))
+        let name = (label?.isEmpty == false ? label! : pendingPinLabel) ?? "\(LaserColor.title(chosen)) \(pins.count + 1)"
+        let pin = PinPoint(label: name, x: x, y: y, z: z, normalX: normalX, normalY: normalY, normalZ: normalZ, color: chosen)
+        pins.append(pin)
+        pinRevision += 1
+        let shouldSend = sendToGrok || awaitingPin
+        awaitingPin = false
+        pinPlacementMode = false
+        pinPrompt = nil
+        pendingPinLabel = nil
+        laserColor = manualLaserChoice ?? LaserColor.nextAutomatic(for: pins)
+        pushHistory("Placed \(pin.displayName)")
+        let text = "\(LaserColor.title(pin.color)) laser dot (\(pin.label)) placed at OpenSCAD coordinates x = \(f2(pin.x)) mm, y = \(f2(pin.y)) mm, z = \(f2(pin.z)) mm, surface normal \(pin.normalText)."
+        if shouldSend {
+            messages.append(ChatMessage(role: .user, text: text + " Continue with the requested edit using this laser dot."))
+            await askGrok()
+        } else {
+            messages.append(ChatMessage(role: .user, text: text))
+            statusText = "Placed \(pin.displayName) at \(pin.coordinateText)"
+        }
+        return pin
+    }
+
+    /// Called by the viewport when the user clicks the model while in pin mode.
+    func handleViewportPin(openSCAD point: SIMD3<Double>, normal: SIMD3<Double>) {
+        guard pinPlacementMode || awaitingPin else { return }
+        Task {
+            await placePin(
+                label: pendingPinLabel,
+                x: point.x, y: point.y, z: point.z,
+                normalX: normal.x, normalY: normal.y, normalZ: normal.z,
+                sendToGrok: awaitingPin
+            )
+        }
+    }
+
+    private func f2(_ v: Double) -> String { String(format: "%.2f", v) }
+
+    /// Interprets Grok actions after a reply. Returns true if the reply requested a pin.
+    @discardableResult
+    func handleActions(in replyText: String, appliedCode: Bool) -> Bool {
+        let actions = AIcadActionParser.parse(from: replyText)
+        if let pin = actions.first(where: { $0.action == "request_pin" }) {
+            awaitingPin = true
+            pinPlacementMode = true
+            pendingPinLabel = pin.label
+            laserColor = LaserColor.normalize(pin.color)
+            pinPrompt = pin.prompt ?? "Click on the 3D model."
+            awaitingConfirmation = false
+            statusText = "Waiting for a \(laserColor) laser dot: \(pinPrompt ?? "")"
+            SoundNotifier.ring()
+            return true
+        }
+        if actions.contains(where: { $0.action == "ask_question" }) || (!appliedCode && actions.isEmpty) {
+            awaitingConfirmation = false
+            SoundNotifier.ring()
+            return false
+        }
+        if appliedCode || actions.contains(where: { $0.action == "confirm_result" }) {
+            awaitingConfirmation = true
+            SoundNotifier.ring()
+        }
+        return false
+    }
+}
+
+extension Notification.Name {
+    static let aicadImport = Notification.Name("aicad.import")
+    static let aicadUndo = Notification.Name("aicad.undo")
+    static let aicadRedo = Notification.Name("aicad.redo")
+    static let aicadFocusChat = Notification.Name("aicad.focusChat")
+}

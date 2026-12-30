@@ -1,0 +1,428 @@
+import Foundation
+import AppKit
+
+// MARK: - Pins
+
+/// A point the user clicked on the model, in OpenSCAD millimeter coordinates.
+struct PinPoint: Codable, Equatable, Identifiable {
+    var id: UUID
+    var label: String
+    var x: Double
+    var y: Double
+    var z: Double
+    var normalX: Double
+    var normalY: Double
+    var normalZ: Double
+    var createdAt: Date
+    var color: String
+
+    init(
+        id: UUID = UUID(),
+        label: String,
+        x: Double,
+        y: Double,
+        z: Double,
+        normalX: Double = 0,
+        normalY: Double = 0,
+        normalZ: Double = 1,
+        createdAt: Date = Date(),
+        color: String = "red"
+    ) {
+        self.id = id
+        self.label = label
+        self.x = x
+        self.y = y
+        self.z = z
+        self.normalX = normalX
+        self.normalY = normalY
+        self.normalZ = normalZ
+        self.createdAt = createdAt
+        self.color = LaserColor.normalize(color)
+    }
+
+    private enum CodingKeys: String, CodingKey {
+        case id, label, x, y, z, normalX, normalY, normalZ, createdAt, color
+    }
+
+    init(from decoder: Decoder) throws {
+        let c = try decoder.container(keyedBy: CodingKeys.self)
+        id = try c.decode(UUID.self, forKey: .id)
+        label = try c.decode(String.self, forKey: .label)
+        x = try c.decode(Double.self, forKey: .x)
+        y = try c.decode(Double.self, forKey: .y)
+        z = try c.decode(Double.self, forKey: .z)
+        normalX = try c.decode(Double.self, forKey: .normalX)
+        normalY = try c.decode(Double.self, forKey: .normalY)
+        normalZ = try c.decode(Double.self, forKey: .normalZ)
+        createdAt = try c.decode(Date.self, forKey: .createdAt)
+        color = LaserColor.normalize(try c.decodeIfPresent(String.self, forKey: .color))
+    }
+
+    var displayName: String { "\(color) laser dot (\(label))" }
+
+    var coordinateText: String {
+        String(format: "(%.2f, %.2f, %.2f) mm", x, y, z)
+    }
+
+    var normalText: String {
+        String(format: "(%.3f, %.3f, %.3f)", normalX, normalY, normalZ)
+    }
+}
+
+// MARK: - Imported asset
+
+struct ImportedAssetInfo: Codable, Equatable {
+    /// File name inside assets/, e.g. "vase.stl".
+    var fileName: String
+    var originalName: String
+    var originalFormat: String
+    /// Raw bounds of the imported file, before normalization.
+    var rawMinX: Double
+    var rawMinY: Double
+    var rawMinZ: Double
+    var rawMaxX: Double
+    var rawMaxY: Double
+    var rawMaxZ: Double
+    var triangleCount: Int
+
+    var sizeX: Double { rawMaxX - rawMinX }
+    var sizeY: Double { rawMaxY - rawMinY }
+    var sizeZ: Double { rawMaxZ - rawMinZ }
+    var centerX: Double { (rawMinX + rawMaxX) / 2 }
+    var centerY: Double { (rawMinY + rawMaxY) / 2 }
+
+    var dimensionsText: String {
+        String(format: "%.2f x %.2f x %.2f mm", sizeX, sizeY, sizeZ)
+    }
+
+    /// Bounds after centering X/Y and resting on Z = 0.
+    var normalizedBoundsText: String {
+        String(
+            format: "X: [%.2f, %.2f], Y: [%.2f, %.2f], Z: [0, %.2f]",
+            -sizeX / 2, sizeX / 2, -sizeY / 2, sizeY / 2, sizeZ
+        )
+    }
+
+    func starterSCAD() -> String {
+        let name = originalName
+        return """
+        // Imported base object: \(name) (\(dimensionsText))
+        // Normalized: centered on X/Y, resting flat on Z = 0.
+        // Normalized bounds: \(normalizedBoundsText)
+        module imported_part() {
+            translate([\(fmt(-centerX)), \(fmt(-centerY)), \(fmt(-rawMinZ))])
+                import("assets/\(fileName)", convexity = 10);
+        }
+
+        difference() {
+            union() {
+                imported_part();
+                // Additions go here
+            }
+            // Subtractions go here
+        }
+
+        """
+    }
+
+    private func fmt(_ v: Double) -> String {
+        if abs(v) < 0.00005 { return "0" }
+        var s = String(format: "%.4f", v)
+        while s.hasSuffix("0") { s.removeLast() }
+        if s.hasSuffix(".") { s.removeLast() }
+        return s
+    }
+}
+
+// MARK: - History
+
+struct HistoryEntry: Codable, Equatable, Identifiable {
+    var id: UUID
+    var timestamp: Date
+    var summary: String
+    var scadCode: String
+    var pins: [PinPoint]
+    var importedAsset: ImportedAssetInfo?
+    var messageCount: Int
+
+    init(
+        id: UUID = UUID(),
+        timestamp: Date = Date(),
+        summary: String,
+        scadCode: String,
+        pins: [PinPoint],
+        importedAsset: ImportedAssetInfo?,
+        messageCount: Int
+    ) {
+        self.id = id
+        self.timestamp = timestamp
+        self.summary = summary
+        self.scadCode = scadCode
+        self.pins = pins
+        self.importedAsset = importedAsset
+        self.messageCount = messageCount
+    }
+}
+
+/// Unbounded undo/redo history.
+struct HistoryStack: Codable, Equatable {
+    var entries: [HistoryEntry] = []
+    var index: Int = -1
+
+    var canUndo: Bool { index > 0 }
+    var canRedo: Bool { index >= 0 && index < entries.count - 1 }
+    var current: HistoryEntry? { (index >= 0 && index < entries.count) ? entries[index] : nil }
+
+    mutating func reset() {
+        entries = []
+        index = -1
+    }
+
+    /// Pushes a new state, dropping any redo states after the current index.
+    mutating func push(_ entry: HistoryEntry) {
+        if index < entries.count - 1 && index >= -1 {
+            entries.removeSubrange((index + 1)..<entries.count)
+        }
+        entries.append(entry)
+        index = entries.count - 1
+    }
+
+    mutating func undo() -> HistoryEntry? {
+        guard canUndo else { return nil }
+        index -= 1
+        return entries[index]
+    }
+
+    mutating func redo() -> HistoryEntry? {
+        guard canRedo else { return nil }
+        index += 1
+        return entries[index]
+    }
+
+    mutating func jump(to newIndex: Int) -> HistoryEntry? {
+        guard newIndex >= 0, newIndex < entries.count else { return nil }
+        index = newIndex
+        return entries[index]
+    }
+}
+
+// MARK: - Grok actions
+
+struct AIcadAction: Equatable {
+    var action: String
+    var label: String?
+    var prompt: String?
+    var color: String? = nil
+}
+
+enum AIcadActionParser {
+    /// Parses fenced aicad-action blocks from a Grok reply.
+    static func parse(from text: String) -> [AIcadAction] {
+        let blocks = GrokService.fencedBlocks(in: text)
+        var actions: [AIcadAction] = []
+        for block in blocks where block.language.lowercased() == "aicad-action" {
+            let body = block.body.trimmingCharacters(in: .whitespacesAndNewlines)
+            guard let data = body.data(using: .utf8),
+                  let json = try? JSONSerialization.jsonObject(with: data) as? [String: Any],
+                  let action = json["action"] as? String else { continue }
+            actions.append(AIcadAction(
+                action: action.trimmingCharacters(in: .whitespacesAndNewlines).lowercased(),
+                label: json["label"] as? String,
+                prompt: json["prompt"] as? String,
+                color: json["color"] as? String
+            ))
+        }
+        return actions
+    }
+
+    /// Removes aicad-action blocks so they are not shown as chat text.
+    static func stripActions(from text: String) -> String {
+        let fence = String(repeating: String(Character(UnicodeScalar(96))), count: 3)
+        var result = text
+        while let start = result.range(of: fence + "aicad-action") {
+            if let end = result.range(of: fence, range: start.upperBound..<result.endIndex) {
+                result.removeSubrange(start.lowerBound..<end.upperBound)
+            } else {
+                result.removeSubrange(start.lowerBound..<result.endIndex)
+            }
+        }
+        return result.trimmingCharacters(in: .whitespacesAndNewlines)
+    }
+}
+
+// MARK: - Coordinates
+
+/// Converts between SceneKit geometry coordinates and OpenSCAD millimeter coordinates.
+///
+/// STLParser builds geometry centered in X/Y and resting on Z = 0:
+///   geometry = (x - cx, y - cy, z - minZ)
+/// The geometry node is not rotated itself; its parent zUpRoot is rotated -90 degrees about X
+/// so OpenSCAD Z points up. A hit's localCoordinates on the model node are therefore geometry coordinates.
+enum ModelCoordinates {
+    struct Placement: Equatable {
+        var cx: Double
+        var cy: Double
+        var minZ: Double
+
+        static func from(bounds: STLBounds) -> Placement {
+            Placement(
+                cx: Double(bounds.minX + bounds.maxX) / 2,
+                cy: Double(bounds.minY + bounds.maxY) / 2,
+                minZ: Double(bounds.minZ)
+            )
+        }
+    }
+
+    static func openSCADPoint(fromGeometryLocal p: SIMD3<Double>, placement: Placement) -> SIMD3<Double> {
+        SIMD3(p.x + placement.cx, p.y + placement.cy, p.z + placement.minZ)
+    }
+
+    static func geometryLocal(fromOpenSCAD p: SIMD3<Double>, placement: Placement) -> SIMD3<Double> {
+        SIMD3(p.x - placement.cx, p.y - placement.cy, p.z - placement.minZ)
+    }
+
+    /// zUpRoot rotation of -90 degrees about X maps (x, y, z) -> (x, z, -y).
+    static func sceneWorld(fromGeometryLocal p: SIMD3<Double>) -> SIMD3<Double> {
+        SIMD3(p.x, p.z, -p.y)
+    }
+
+    static func geometryLocal(fromSceneWorld w: SIMD3<Double>) -> SIMD3<Double> {
+        SIMD3(w.x, -w.z, w.y)
+    }
+
+    static func openSCADPoint(fromSceneWorld w: SIMD3<Double>, placement: Placement) -> SIMD3<Double> {
+        openSCADPoint(fromGeometryLocal: geometryLocal(fromSceneWorld: w), placement: placement)
+    }
+
+    /// Directions transform like points without the translation.
+    static func openSCADNormal(fromGeometryLocal n: SIMD3<Double>) -> SIMD3<Double> {
+        let len = (n.x * n.x + n.y * n.y + n.z * n.z).squareRoot()
+        guard len > 1e-12 else { return SIMD3(0, 0, 1) }
+        return SIMD3(n.x / len, n.y / len, n.z / len)
+    }
+
+    static func openSCADNormal(fromSceneWorld n: SIMD3<Double>) -> SIMD3<Double> {
+        openSCADNormal(fromGeometryLocal: geometryLocal(fromSceneWorld: n))
+    }
+}
+
+// MARK: - OBJ -> STL
+
+enum OBJConverterError: LocalizedError {
+    case noFaces
+    var errorDescription: String? { "The OBJ file contains no faces." }
+}
+
+enum OBJConverter {
+    /// Converts Wavefront OBJ text to a binary STL.
+    static func binarySTL(fromOBJ text: String) throws -> Data {
+        var vertices: [SIMD3<Float>] = []
+        var triangles: [(SIMD3<Float>, SIMD3<Float>, SIMD3<Float>)] = []
+
+        text.enumerateLines { rawLine, _ in
+            let line = rawLine.trimmingCharacters(in: .whitespaces)
+            if line.hasPrefix("v ") {
+                let parts = line.split(whereSeparator: { $0 == " " || $0 == "\t" })
+                if parts.count >= 4, let x = Float(parts[1]), let y = Float(parts[2]), let z = Float(parts[3]) {
+                    vertices.append(SIMD3(x, y, z))
+                }
+            } else if line.hasPrefix("f ") {
+                let parts = line.split(whereSeparator: { $0 == " " || $0 == "\t" }).dropFirst()
+                var face: [SIMD3<Float>] = []
+                for part in parts {
+                    let indexText = part.split(separator: "/", omittingEmptySubsequences: false).first ?? ""
+                    guard let raw = Int(indexText) else { continue }
+                    let index = raw > 0 ? raw - 1 : vertices.count + raw
+                    if index >= 0 && index < vertices.count {
+                        face.append(vertices[index])
+                    }
+                }
+                if face.count >= 3 {
+                    for i in 1..<(face.count - 1) {
+                        triangles.append((face[0], face[i], face[i + 1]))
+                    }
+                }
+            }
+        }
+
+        guard !triangles.isEmpty else { throw OBJConverterError.noFaces }
+
+        var data = Data(count: 80)
+        var count = UInt32(triangles.count).littleEndian
+        withUnsafeBytes(of: &count) { data.append(contentsOf: $0) }
+        for tri in triangles {
+            let n = normal(tri.0, tri.1, tri.2)
+            for v in [n, tri.0, tri.1, tri.2] {
+                for c in [v.x, v.y, v.z] {
+                    var bits = c.bitPattern.littleEndian
+                    withUnsafeBytes(of: &bits) { data.append(contentsOf: $0) }
+                }
+            }
+            var attr: UInt16 = 0
+            withUnsafeBytes(of: &attr) { data.append(contentsOf: $0) }
+        }
+        return data
+    }
+
+    private static func normal(_ a: SIMD3<Float>, _ b: SIMD3<Float>, _ c: SIMD3<Float>) -> SIMD3<Float> {
+        let u = b - a
+        let v = c - a
+        let n = SIMD3<Float>(u.y * v.z - u.z * v.y, u.z * v.x - u.x * v.z, u.x * v.y - u.y * v.x)
+        let len = (n.x * n.x + n.y * n.y + n.z * n.z).squareRoot()
+        return len > 0 ? n / len : SIMD3<Float>(0, 0, 1)
+    }
+}
+
+// MARK: - Bell
+
+@MainActor
+enum SoundNotifier {
+    static let defaultsKey = "aicad.bellEnabled"
+
+    static var isEnabled: Bool {
+        if UserDefaults.standard.object(forKey: defaultsKey) == nil { return true }
+        return UserDefaults.standard.bool(forKey: defaultsKey)
+    }
+
+    static func ring() {
+        guard isEnabled else { return }
+        if let sound = NSSound(named: "Glass") ?? NSSound(named: "Ping") {
+            sound.play()
+        } else {
+            NSSound.beep()
+        }
+    }
+}
+
+// MARK: - Contact sheet
+
+enum ContactSheet {
+    /// Stitches labeled view images into one PNG grid.
+    static func make(views: [(String, NSImage)], tileSize: CGSize = CGSize(width: 480, height: 360)) -> Data? {
+        guard !views.isEmpty else { return nil }
+        let columns = 2
+        let rows = Int(ceil(Double(views.count) / Double(columns)))
+        let labelHeight: CGFloat = 26
+        let size = CGSize(width: tileSize.width * CGFloat(columns), height: (tileSize.height + labelHeight) * CGFloat(rows))
+        let image = NSImage(size: size)
+        image.lockFocus()
+        NSColor(calibratedWhite: 0.12, alpha: 1).setFill()
+        NSRect(origin: .zero, size: size).fill()
+        for (i, view) in views.enumerated() {
+            let col = i % columns
+            let row = i / columns
+            let x = CGFloat(col) * tileSize.width
+            let y = size.height - CGFloat(row + 1) * (tileSize.height + labelHeight)
+            view.1.draw(in: NSRect(x: x, y: y, width: tileSize.width, height: tileSize.height),
+                        from: .zero, operation: .sourceOver, fraction: 1)
+            let attrs: [NSAttributedString.Key: Any] = [
+                .foregroundColor: NSColor.white,
+                .font: NSFont.systemFont(ofSize: 15, weight: .semibold)
+            ]
+            (view.0 as NSString).draw(at: NSPoint(x: x + 10, y: y + tileSize.height + 4), withAttributes: attrs)
+        }
+        image.unlockFocus()
+        guard let tiff = image.tiffRepresentation, let rep = NSBitmapImageRep(data: tiff) else { return nil }
+        return rep.representation(using: .png, properties: [:])
+    }
+}
