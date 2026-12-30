@@ -129,43 +129,59 @@ struct Viewport3DView: View {
     }
 
     private var pendingPinBanner: some View {
-        HStack(spacing: 10) {
-            Circle()
-                .fill(LaserColor.swiftUI(store.pendingPin?.color ?? store.laserColor))
-                .frame(width: 14, height: 14)
-                .shadow(color: LaserColor.swiftUI(store.pendingPin?.color ?? store.laserColor), radius: 5)
-            if let pending = store.pendingPin {
-                Text("\(LaserColor.title(pending.color)) laser dot at")
-                    .font(.callout.weight(.semibold))
-                Text(pending.coordinateText)
-                    .font(.system(.callout, design: .monospaced).weight(.semibold))
-                Text(store.isReviewingGrokPin ? (store.pinPrompt ?? "Drag the dot or click elsewhere to move it") : (pending.floating ? "Drag to move in open space, or use arrow keys" : "Drag the dot or click elsewhere to move it"))
-                    .font(.caption)
+        VStack(spacing: 6) {
+            HStack(spacing: 8) {
+                Circle()
+                    .fill(LaserColor.swiftUI(store.pendingPin?.color ?? store.laserColor))
+                    .frame(width: 13, height: 13)
+                    .shadow(color: LaserColor.swiftUI(store.pendingPin?.color ?? store.laserColor), radius: 5)
+                if let pending = store.pendingPin {
+                    Text(pending.label)
+                        .font(.callout.weight(.semibold))
+                        .lineLimit(1)
+                    Text(pending.coordinateTextOneDecimal)
+                        .font(.system(.callout, design: .monospaced).weight(.semibold))
+                        .foregroundStyle(.primary)
+                    Divider().frame(height: 16)
+                    HStack(spacing: 3) {
+                        ForEach(PinAxisLock.allCases, id: \.self) { lock in
+                            Button(lock.title) {
+                                store.pinAxisLock = lock
+                                AIcadSCNView.focusOverlayViewport()
+                            }
+                            .controlSize(.mini)
+                            .buttonStyle(.bordered)
+                            .tint(store.pinAxisLock == lock ? LaserColor.swiftUI(pending.color) : .secondary)
+                        }
+                    }
+                    .help("Lock arrow-key nudging to Free (X/Y + PgUp/Dn Z), X, Y, or Z.")
+                    Button("Done ✓") {
+                        Task { await store.confirmPendingPin() }
+                    }
+                    .controlSize(.small)
+                    .buttonStyle(.borderedProminent)
+                    Button("Cancel") { store.cancelPinMode() }
+                        .controlSize(.small)
+                } else {
+                    Text("Place \(LaserColor.title(store.laserColor)) Laser Dot: \(store.pinPrompt ?? "Click on the 3D model.") Then nudge or drag and click Done ✓.")
+                        .font(.callout.weight(.semibold))
+                    Button("Cancel") { store.cancelPinMode() }
+                        .controlSize(.small)
+                }
+            }
+            if store.pendingPin != nil {
+                Text("Arrows: nudge 1 mm · ⇧ 5 mm · ⌥ 0.2 mm · PgUp/PgDn: Z · Drag or click to reposition")
+                    .font(.caption2)
                     .foregroundStyle(.secondary)
-                if pending.floating {
-                    Text(store.isReviewingGrokPin ? "Arrows: X/Y · ⌥↑/↓: Z" : "")
-                        .font(.caption)
-                        .foregroundStyle(.secondary)
-                        .help("Arrow keys move 1 mm; Shift = 5 mm; Command/Control = 0.1 mm. Option + Up/Down or Page Up/Down moves along Z.")
-                }
-                Button("Done ✓") {
-                    Task { await store.confirmPendingPin() }
-                }
-                .controlSize(.small)
-                .buttonStyle(.borderedProminent)
-                Button("Cancel") { store.cancelPinMode() }
-                    .controlSize(.small)
-            } else {
-                Text("Place \(LaserColor.title(store.laserColor)) Laser Dot: \(store.pinPrompt ?? "Click on the 3D model.") Then move it and click Done ✓.")
-                    .font(.callout.weight(.semibold))
-                Button("Cancel") { store.cancelPinMode() }
-                    .controlSize(.small)
             }
         }
         .padding(.horizontal, 14)
-        .padding(.vertical, 10)
-        .background(.regularMaterial, in: Capsule())
-        .overlay(Capsule().stroke(LaserColor.swiftUI(store.pendingPin?.color ?? store.laserColor), lineWidth: 2))
+        .padding(.vertical, 8)
+        .background(.regularMaterial, in: RoundedRectangle(cornerRadius: 16, style: .continuous))
+        .overlay(
+            RoundedRectangle(cornerRadius: 16, style: .continuous)
+                .stroke(LaserColor.swiftUI(store.pendingPin?.color ?? store.laserColor), lineWidth: 2)
+        )
     }
 
     private var hud: some View {

@@ -363,6 +363,7 @@ extension CADStore {
         pinPlacementMode = false
         pinPrompt = nil
         pendingPinLabel = nil
+        pinAxisLock = .free
         if wasAwaiting {
             messages.append(ChatMessage(role: .user, text: "Laser dot placement cancelled."))
             statusText = "Laser dot placement cancelled"
@@ -475,13 +476,24 @@ extension CADStore {
         return pendingPin.id == grokReviewPinID
     }
 
-    /// Moves a pending dot through open space without projecting it onto the mesh.
+    /// Nudges ANY staged pending laser dot (surface or floating) in 3D space, respecting pinAxisLock.
+    /// Once nudged manually, keeps exact 3D coordinates (floating = true) so Done never snaps back onto a wall.
+    func nudgePendingPin(dx: Double = 0, dy: Double = 0, dz: Double = 0) {
+        guard var pin = pendingPin, isPinModeActive else { return }
+        let delta = pinAxisLock.filter(dx: dx, dy: dy, dz: dz)
+        guard delta.x.isFinite, delta.y.isFinite, delta.z.isFinite else { return }
+        pin.x += delta.x
+        pin.y += delta.y
+        pin.z += delta.z
+        pin.floating = true
+        pendingPin = pin
+        pendingPinRevision += 1
+        statusText = "Pending \(pin.displayName) at \(pin.coordinateTextOneDecimal) [\(pinAxisLock.title)] — arrows to nudge, Done ✓ to confirm"
+    }
+
+    /// Backwards-compatible alias for nudging a pending dot.
     func nudgePendingFloatingPin(dx: Double = 0, dy: Double = 0, dz: Double = 0) {
-        guard let pin = pendingPin, pin.floating, isPinModeActive else { return }
-        setPendingPin(
-            openSCAD: SIMD3<Double>(pin.x + dx, pin.y + dy, pin.z + dz),
-            normal: SIMD3<Double>(pin.normalX, pin.normalY, pin.normalZ)
-        )
+        nudgePendingPin(dx: dx, dy: dy, dz: dz)
     }
 
     func assistantMessage(for replyText: String, appliedCode: Bool = false, emptyFallback: String? = nil) -> String {

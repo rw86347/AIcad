@@ -186,8 +186,8 @@ extension AIcadSCNView {
         return false
     }
 
-    func handleFloatingPinKey(_ event: NSEvent) -> NSEvent? {
-        guard let store, let pending = store.pendingPin, pending.floating, store.isPinModeActive,
+    func handlePendingPinKey(_ event: NSEvent) -> NSEvent? {
+        guard let store, store.pendingPin != nil, store.isPinModeActive,
               let window, event.window === window,
               !isHiddenOrHasHiddenAncestor else { return event }
         if let keyWindow = NSApp.keyWindow, keyWindow !== window { return event }
@@ -195,28 +195,10 @@ extension AIcadSCNView {
         if OverlayKeyboard.isEditingText(NSApp.keyWindow?.firstResponder) ||
             OverlayKeyboard.isEditingText(window.firstResponder) { return event }
 
-        let modifiers = event.modifierFlags
-        let step: Double
-        if modifiers.contains(.control) || modifiers.contains(.command) {
-            step = 0.1
-        } else if modifiers.contains(.shift) {
-            step = 5
-        } else {
-            step = 1
+        guard let d = PinKeyboard.delta(keyCode: event.keyCode, modifiers: event.modifierFlags, axisLock: store.pinAxisLock) else {
+            return event
         }
-        switch event.keyCode {
-        case OverlayKeyboard.left: store.nudgePendingFloatingPin(dx: -step)
-        case OverlayKeyboard.right: store.nudgePendingFloatingPin(dx: step)
-        case OverlayKeyboard.up:
-            if modifiers.contains(.option) { store.nudgePendingFloatingPin(dz: step) }
-            else { store.nudgePendingFloatingPin(dy: step) }
-        case OverlayKeyboard.down:
-            if modifiers.contains(.option) { store.nudgePendingFloatingPin(dz: -step) }
-            else { store.nudgePendingFloatingPin(dy: -step) }
-        case OverlayKeyboard.pageUp: store.nudgePendingFloatingPin(dz: step)
-        case OverlayKeyboard.pageDown: store.nudgePendingFloatingPin(dz: -step)
-        default: return event
-        }
+        store.nudgePendingPin(dx: d.x, dy: d.y, dz: d.z)
         return nil
     }
 }

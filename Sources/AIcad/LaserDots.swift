@@ -55,6 +55,95 @@ enum LaserColor {
     }
 }
 
+enum PinAxisLock: String, Codable, Equatable, CaseIterable, Sendable {
+    case free
+    case x
+    case y
+    case z
+
+    var title: String {
+        switch self {
+        case .free: return "Free"
+        case .x: return "X"
+        case .y: return "Y"
+        case .z: return "Z"
+        }
+    }
+
+    static func normalize(_ value: String?) -> PinAxisLock? {
+        guard let value else { return nil }
+        switch value.trimmingCharacters(in: .whitespacesAndNewlines).lowercased() {
+        case "free", "none", "all", "": return .free
+        case "x": return .x
+        case "y": return .y
+        case "z": return .z
+        default: return nil
+        }
+    }
+
+    func filter(dx: Double, dy: Double, dz: Double) -> SIMD3<Double> {
+        switch self {
+        case .free: return SIMD3(dx, dy, dz)
+        case .x: return SIMD3(dx, 0, 0)
+        case .y: return SIMD3(0, dy, 0)
+        case .z: return SIMD3(0, 0, dz)
+        }
+    }
+}
+
+enum PinKeyboard {
+    /// Step size in millimeters: default 1.0 mm, Shift = 5.0 mm, Option = 0.2 mm, Cmd/Ctrl = 0.1 mm.
+    static func stepSize(modifiers: NSEvent.ModifierFlags) -> Double {
+        if modifiers.contains(.shift) {
+            return 5.0
+        } else if modifiers.contains(.option) {
+            return 0.2
+        } else if modifiers.contains(.control) || modifiers.contains(.command) {
+            return 0.1
+        } else {
+            return 1.0
+        }
+    }
+
+    /// Maps arrow / PageUp / PageDown keys to a 3D OpenSCAD delta respecting the active axis lock.
+    /// Returns nil for keys that do not nudge the laser dot.
+    static func delta(keyCode: UInt16, modifiers: NSEvent.ModifierFlags, axisLock: PinAxisLock) -> SIMD3<Double>? {
+        let step = stepSize(modifiers: modifiers)
+        switch axisLock {
+        case .free:
+            switch keyCode {
+            case OverlayKeyboard.left: return SIMD3(-step, 0, 0)
+            case OverlayKeyboard.right: return SIMD3(step, 0, 0)
+            case OverlayKeyboard.up: return SIMD3(0, step, 0)
+            case OverlayKeyboard.down: return SIMD3(0, -step, 0)
+            case OverlayKeyboard.pageUp: return SIMD3(0, 0, step)
+            case OverlayKeyboard.pageDown: return SIMD3(0, 0, -step)
+            default: return nil
+            }
+        case .x:
+            switch keyCode {
+            case OverlayKeyboard.left, OverlayKeyboard.down: return SIMD3(-step, 0, 0)
+            case OverlayKeyboard.right, OverlayKeyboard.up: return SIMD3(step, 0, 0)
+            case OverlayKeyboard.pageUp, OverlayKeyboard.pageDown: return SIMD3(0, 0, 0)
+            default: return nil
+            }
+        case .y:
+            switch keyCode {
+            case OverlayKeyboard.left, OverlayKeyboard.down: return SIMD3(0, -step, 0)
+            case OverlayKeyboard.right, OverlayKeyboard.up: return SIMD3(0, step, 0)
+            case OverlayKeyboard.pageUp, OverlayKeyboard.pageDown: return SIMD3(0, 0, 0)
+            default: return nil
+            }
+        case .z:
+            switch keyCode {
+            case OverlayKeyboard.up, OverlayKeyboard.right, OverlayKeyboard.pageUp: return SIMD3(0, 0, step)
+            case OverlayKeyboard.down, OverlayKeyboard.left, OverlayKeyboard.pageDown: return SIMD3(0, 0, -step)
+            default: return nil
+            }
+        }
+    }
+}
+
 enum LaserDotRenderer {
     /// Builds a glowing dot projected onto the surface and oriented along its normal.
     static func crosshairLength(modelRadius: Float) -> Float {

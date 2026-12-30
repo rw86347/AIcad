@@ -37,6 +37,7 @@ extension CADStore {
         pinPlacementMode = false
         pinPrompt = nil
         pendingPinLabel = nil
+        pinAxisLock = .free
         laserColor = manualLaserChoice ?? LaserColor.nextAutomatic(for: pins)
         pushHistory("Placed \(pin.displayName)")
         let text = "\(LaserColor.title(pin.color)) laser dot (\(pin.label)) placed at OpenSCAD coordinates x = \(String(format: "%.2f", pin.x)) mm, y = \(String(format: "%.2f", pin.y)) mm, z = \(String(format: "%.2f", pin.z)) mm, surface normal \(pin.normalText)."

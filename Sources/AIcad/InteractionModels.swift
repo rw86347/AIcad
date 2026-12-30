@@ -69,6 +69,10 @@ struct PinPoint: Codable, Equatable, Identifiable {
         String(format: "(%.2f, %.2f, %.2f) mm", x, y, z)
     }
 
+    var coordinateTextOneDecimal: String {
+        String(format: "(%.1f, %.1f, %.1f) mm", x, y, z)
+    }
+
     var normalText: String {
         String(format: "(%.3f, %.3f, %.3f)", normalX, normalY, normalZ)
     }
@@ -350,6 +354,8 @@ struct AIcadAction: Equatable {
             }
             text += " " + (note ?? "Drag it into position to adjust the placement.")
             return text
+        case "find_spline":
+            return "CT-scanning the 3D mesh to locate the exact spline / shaft tip."
         case "camera_inspect":
             return "Captured inspection views."
         case "verify_holes":

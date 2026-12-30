@@ -263,6 +263,8 @@ enum IPCRouter {
             return await pinConfirm(request)
         case ("POST", "/pin/cancel"):
             return await pinCancelPending(request)
+        case ("POST", "/pin/nudge"):
+            return await pinNudge(request)
         case ("POST", "/overlay"):
             return await overlaySet(request)
         case ("POST", "/overlay/nudge"):
@@ -285,6 +287,8 @@ enum IPCRouter {
             return await featuresEndpoint()
         case ("POST", "/analyze/contact"):
             return await analyzeContactEndpoint(request)
+        case ("POST", "/analyze/spline"):
+            return await analyzeSplineEndpoint(request)
         case ("POST", "/fit-test"):
             return await fitTestEndpoint(request)
         case ("POST", "/camera/inspect"), ("GET", "/camera/inspect"):
@@ -377,6 +381,7 @@ enum IPCRouter {
             "pinColor": store.laserColor,
             "pinPlacementMode": store.pinPlacementMode,
             "pendingPin": store.pendingPin.map(pinObject) ?? NSNull(),
+            "pinAxisLock": store.pinAxisLock.rawValue,
             "overlay": store.overlay.map(overlayObject) ?? NSNull(),
             "moveOverlayMode": store.moveOverlayMode,
             "awaitingConfirmation": store.awaitingConfirmation,
@@ -650,6 +655,49 @@ enum IPCRouter {
             if !ok { obj["error"] = store.chatError ?? "Could not activate overlay" }
             return .json(obj, status: ok ? 200 : 422)
         }
+    }
+
+    private static func pinNudge(_ request: IPCRequest) async -> IPCResponse {
+        let body = jsonBody(request) ?? [:]
+        var deltas: [Double] = []
+        for name in ["dx", "dy", "dz"] {
+            guard let value = body[name], !(value is NSNull) else {
+                deltas.append(0)
+                continue
+            }
+            guard let n = value as? NSNumber, CFGetTypeID(n) != CFBooleanGetTypeID(), n.doubleValue.isFinite else {
+                return .error(name + " must be a finite number", status: 400)
+            }
+            deltas.append(n.doubleValue)
+        }
+        let axisLockRaw = body["axisLock"] as? String
+        if let axisLockRaw, PinAxisLock.normalize(axisLockRaw) == nil {
+            return .error("axisLock must be one of free, x, y, z", status: 400)
+        }
+        let parsedLock = PinAxisLock.normalize(axisLockRaw)
+        let d = deltas
+        return await MainActor.run {
+            guard let store = store() else { return .error("AIcad store is not ready", status: 500) }
+            guard store.pendingPin != nil else { return .error("There is no pending laser dot to nudge", status: 409) }
+            if !store.isPinModeActive { store.pinPlacementMode = true }
+            if let parsedLock { store.pinAxisLock = parsedLock }
+            if d[0] != 0 || d[1] != 0 || d[2] != 0 {
+                store.nudgePendingPin(dx: d[0], dy: d[1], dz: d[2])
+            }
+            return .json(statusObject(store))
+        }
+    }
+
+    private static func analyzeSplineEndpoint(_ request: IPCRequest) async -> IPCResponse {
+        let body = jsonBody(request) ?? [:]
+        let tabName = body["tab"] as? String
+        guard let store = await MainActor.run(body: { store() }) else {
+            return .error("AIcad store is not ready", status: 500)
+        }
+        guard let result = await store.analyzeSpline(tabName: tabName) else {
+            return .error("No rendered 3D mesh available on the requested tab", status: 422)
+        }
+        return .json(result.jsonObject())
     }
 
     private static func overlayNudge(_ request: IPCRequest) async -> IPCResponse {

@@ -1,6 +1,8 @@
 # AIcad To-Do List
 
 ## Completed
+- [x] **Laser Dot Arrow-Key Nudging & X/Y/Z Axis Locks** — any staged laser dot (AI-placed or manual, surface or floating) supports arrow-key nudging (default 1 mm, ⇧ 5 mm, ⌥ 0.2 mm, PgUp/PgDn Z) with `[Free] [X] [Y] [Z]` axis-lock pills and live 0.1 mm `(X, Y, Z)` readout in the bottom Laser Dot bar; nudged coordinates stay exact on `Done ✓` (IPC: `POST /pin/nudge`).
+- [x] **CT-Scan Cross-Section Slicer & Spline/Shaft-Tip Finder (`find_spline`)** — wired `CTSectionSlicer`, `SplineMapper`, and `SplineFinder` off-main-thread into AIcad (`find_spline` AI action + `POST /analyze/spline` IPC) with mandatory AI prompt rule so AI measures real male/female splines, tooth counts, diameters, engagement depth, and exact protruding tip centers instead of guessing from bounding boxes.
 - [x] **Assembly Per-Part Alpha/Opacity Slider + Color Picker** — click any part in a multi-part Assembly tab or Overlay view to select it and open a compact **Part Appearance** HUD (kept fully inside the viewport): part name + picker pills, opacity slider (5–100%), `100%` / `35%` / `15%` presets, CAD color swatches + macOS ColorPicker, and `Reset All` (opacity + colors). Each part is its own named `SCNNode` built from its OWN closed mesh, so making one part see-through never opens a hole in the touching part. Newly created Mockup tabs are auto-selected; chat Send button bottom clipping fixed. IPC: GET /parts/opacity, POST /parts/opacity (`part`, `alpha`, `color`), POST /parts/appearance, POST /parts/select, POST /parts/opacity/reset
 - [x] Native macOS SwiftUI + SceneKit GUI wrapping OpenSCAD (`--enable=manifold`) with live SSE streaming, spinner/timer, Cancel, and Visual Self-Review
 - [x] Permanent OpenSCAD best-practices prompt (Bézier + `rotate_extrude`, smooth shading, manifold solids)
@@ -40,7 +42,7 @@
   - 2D: `.dxf` (AutoCAD R2000 wire-EDM), `.svg`, 1:1 scale printable `.pdf` shop check sheet
   - 3D: `.stl`, `.3mf`, `.obj` (and optional `.step` later for CNC milling)
 - [ ] **Update `README.md`** with all features, keyboard shortcuts, CAD rules, and IPC endpoints
-- [ ] **CT-Scan Cross-Section Slicer & Spline/Depth Mapper**
+- [x] **CT-Scan Cross-Section Slicer & Spline/Depth Mapper**
   - Interactive live cross-section slider (along X, Y, Z, or any mating-frame normal) + AI `ct_scan` slice-stack tool to slice through motors, recessed couplings, and transmissions at fine depth steps
   - Automatic polar profile & FFT tooth-count analysis on spline slices: major diameter (OD), minor/root diameter (ID), pitch diameter, tooth count, and axial start/end engagement depth
   - Stepped-bore / shoulder-depth detector (bearing registers, pilot depths, blind floors) feeding directly into coupler shafts, mounting plates, and wire-EDM `.dxf` profiles

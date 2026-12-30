@@ -59,6 +59,7 @@ final class CADStore: ObservableObject {
     /// Laser dot placed on the model but not yet confirmed with Done ✓. Never sent to Grok until confirmed.
     @Published var pendingPin: PinPoint?
     @Published var pendingPinRevision = 0
+    @Published var pinAxisLock: PinAxisLock = .free
     var grokReviewPinID: UUID?
     /// Overlay of another tab shown translucently in the active viewport.
     @Published var overlay: OverlayState?
@@ -106,7 +107,7 @@ final class CADStore: ObservableObject {
     @Published var lastHoleVerification: HoleVerificationReport?
     @Published var isRunningHoleVerification = false
 
-    private var grokTask: Task<GrokReply, Error>?
+    var grokTask: Task<GrokReply, Error>?
     var cancelRequested = false
 
     var isBusy: Bool { isSending || isRendering || isRunningFitTest || isRunningHoleVerification }
@@ -532,6 +533,14 @@ final class CADStore: ObservableObject {
             let reply = try await task.value
             lastAIReplyText = reply.text
             let allActions = AIcadActionParser.parse(from: reply.text)
+            if let splineAction = allActions.first(where: { $0.action == "find_spline" }), !cancelRequested {
+                let text = assistantMessage(for: reply.text, appliedCode: false)
+                if !text.isEmpty {
+                    appendMessage(ChatMessage(role: .assistant, text: text), to: originTabID)
+                }
+                await handleFindSplineAction(splineAction, originTabID: originTabID)
+                return
+            }
             let has2DAction = allActions.contains { $0.action == "create_2d_drawing" || $0.action == "export_edm_dxf" }
             if has2DAction && !allActions.contains(where: { Self.isTabCreationAction($0) }) {
                 let text = assistantMessage(for: reply.text, appliedCode: false)

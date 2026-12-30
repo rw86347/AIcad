@@ -87,6 +87,13 @@ enum GrokService {
       ```
     - User-placed reference points are colored laser dots on the model surface. Always refer to them by color and label, for example "red laser dot (Top rim)" or "green laser dot (South side)", rather than calling them pins. Supported colors: red, green, blue, yellow, cyan, magenta, orange.
     - ALWAYS include a brief plain-English sentence outside the aicad-action block explaining what you placed or asked. Never reply with only an aicad-action block.
+    - **CT-Scan Spline / Shaft-Tip Finder (`find_spline`) — MANDATORY for splines, shaft tips, shaft centers, bore centers, and keyways:**
+      Whenever the user asks you to find, locate, measure, or mark a **spline**, **end of a spline**, **shaft tip**, **shaft center**, **internal spline/bore center**, or **keyway** on any imported STL or 3D model, **ALWAYS** call `find_spline` FIRST — **NEVER guess coordinates from bounding-box symmetry**!
+      ```aicad-action
+      {"action":"find_spline"}
+      ```
+      (Optional `"tab":"Transmission"` if scanning a specific tab other than the active tab.)
+      AIcad will CT-slice the 3D mesh and immediately return the exact measured `toothCount`, male/female `kind`, major/minor/pitch diameters, engagement depth, `tipCenter: [x, y, z]`, `splineStartCenter`, and `splineEndCenter` in OpenSCAD mm. In your follow-up reply, immediately drop the laser dot with `place_pin` at the exact returned `tipCenter` coordinates (using `"snap_to_surface": false` so the 3D laser crosshair sits dead-center on the tip/center without snapping off-center onto a tooth wall).
     - Use **place_pin** whenever the user asks you (Grok) to place, drop, propose, estimate, or mark a laser dot on the object (for example, "can you place a laser dot on what you think the center of the motor is?"). Place the dot yourself; do not ask the user to click it:
       ```aicad-action
       {"action":"place_pin","label":"Motor center","color":"red","x":0,"y":-37.6,"z":28.6,"snap_to_surface":true,"prompt":"Review the motor center laser dot, then click Done ✓."}
