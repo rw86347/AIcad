@@ -1,154 +1,104 @@
 # AIcad
 
-A native Apple Silicon macOS app that pairs a Grok chat pane with a live 3D OpenSCAD preview.
+A native Apple Silicon macOS CAD workspace that pairs an interruptible multi-step AI engineering assistant with a live multi-part 3D OpenSCAD / SceneKit viewport.
 
-Left side: chat with Grok. Grok writes OpenSCAD.
-Right side: SceneKit render of the compiled STL, with orbit, zoom, wireframe, dimensions, and export.
+![NetGain HyPer 9 motor, translucent organic bellhousing, keyed-to-10-spline coupler, and Ford T5 transmission assembled in AIcad](docs/images/ev_bellhousing_assembly_aicad.png)
+
+*Live multi-part assembly inside AIcad: NetGain HyPer 9 EV motor (gray), custom organic-lofted bellhousing (translucent blue), keyed-to-10-spline coupler (red), and Ford T5 5-speed transmission (orange), with per-part visibility and opacity controls.*
+
+---
+
+## Case Study: Designing the Organic EV Bellhousing & Spline Coupler
+
+One of the flagship workflows in AIcad is taking real-world 3D scans / STLs of an electric motor and manual transmission and designing precision-mated, manufacturable adapter hardware between them. Here is how the **NetGain HyPer 9 → Ford T5** organic bellhousing and spline coupler were engineered:
+
+![Four-panel engineering view of the organic bellhousing (HyPer 9 B-face end and Ford T5 end), 10-spline coupler, and full cutaway assembly section](docs/images/organic_bellhousing_coupler_preview.png)
+
+### 1. Measuring the STLs & Cross-Checking OEM Specs
+Instead of eyeballing dimensions or tracing lumpy meshes, every critical interface was measured directly from the motor and transmission STLs using cross-section slicing and ray-probing, then verified against NetGain's official HyPer 9 STEP model and published Ford T5 / SAE J499 specifications:
+
+- **Exact coaxial stack-up:** Measuring the HyPer 9 drive-end face (`50.51 mm` shaft stickout) and the Ford T5 front mounting face (`194.92 mm` input shaft stickout) gave an exact **248.43 mm** bellhousing length with a **3.0 mm** clearance gap between shaft tips.
+- **Catching a critical shaft detail:** Researching the OEM spec confirmed that the NetGain HyPer 9 uses a **1-1/8" (28.575 mm) keyed shaft with a 1/4" (6.35 mm) keyway** (not a spline), while the Ford T5 uses a **10-tooth input spline** and a **4.910" (124.71 mm)** front bearing retainer register bore.
+- **Comparing OEM specs vs. project STLs:**
+
+| Feature | Published / OEM Spec | Project STL Measurement | Modeled Dimension |
+| --- | --- | --- | --- |
+| HyPer 9 pilot register | Ø101.60 mm (4.000", NetGain STEP) | Ø101.6 mm | Ø102.0 mm recess |
+| HyPer 9 flange OD | Ø235.0 mm (9.25", NetGain STEP) | Ø235.09 mm | Ø246.0 mm flange |
+| HyPer 9 6-hole B-face | PCD 210.00 mm at 0°/60°… | PCD 210.00 mm | 6× Ø10.5 mm |
+| HyPer 9 4-hole B-face | PCD 213.36 mm (8.40") at 45° | PCD 213.4 mm | 4× Ø8.5 mm |
+| HyPer 9 drive shaft | Ø28.575 mm (1.125"), 1/4" key, 50.8 mm long | Ø28.52–28.56 mm, keyway on −Y | Ø28.635 mm bore + 6.35 mm keyway |
+| Ford T5 register bore | Ø124.71 mm (4.910") | Retainer OD ~119.7 mm | Ø124.71 mm |
+| Ford T5 front bolts | 7/16"-14 (aftermarket T5 adapter kits) | 4 holes ~Ø10–11 mm (top 198.7 mm, bottom 158.5 mm) | 4× Ø13.0 mm (clears 7/16"-14 & M12) |
+| Ford T5 10-spline | SAE 1-1/16": Ø26.99 mm major, Ø23.21 mm minor, 4.21 mm tooth | Ø28.70 mm major, Ø20.50 mm minor | Sized to STL; parameterized for physical shaft |
+
+### 2. Building the Organic Bellhousing (`bellhousing_organic.scad`)
+Rather than stacking blocky primitives or relying on noisy photo-reconstructed meshes, the bellhousing is generated parametrically using smooth multi-station lofting (`aicad_std.scad`):
+
+- **Smooth organic loft:** Transitions seamlessly along the 248.43 mm axis from the circular Ø246 mm HyPer 9 B-face flange into the rounded-trapezoid 4-bolt Ford T5 transmission flange with uniform wall thickness.
+- **Structural & service features:** Integrated external longitudinal stiffening ribs and a rimmed oval top inspection/access window for reaching the coupler set screws or alignment marks.
+- **Clean through-holes & pilots:** Both the motor-side pilot recess (Ø102.0 mm), T5 bearing retainer register bore (Ø124.71 mm), dual B-face bolt circles (6× on 210 mm PCD and 4× on 213.36 mm PCD), and all 4 asymmetric T5 front mounting holes are subtracted cleanly with full overshoot past both faces so no zero-thickness skins ever close over a bore.
+- **Result:** 55,720-triangle binary STL (`bellhousing_organic.stl`), compiling with zero OpenSCAD warnings.
+
+### 3. Building the Keyed-to-10-Spline Coupler (`spline_coupler.scad`)
+The coupler joins the two completely different shaft interfaces on a single coaxial centerline:
+
+- **Motor end:** Ø28.575 mm + 0.06 mm slip-fit bore with a 6.35 mm (1/4") broached keyway oriented to match the HyPer 9's −Y keyway, starting 16.0 mm off the motor face to clear the 12.7 mm pilot shoulder.
+- **Transmission end:** Parametric 10-tooth female spline bore (`spline_major`, `spline_minor`, `spline_tooth_w` exposed right at the top of `spline_coupler.scad`). It is currently sized to mate cleanly with the project T5 STL, and can be switched to exact physical caliper measurements (or SAE 1-1/16") in seconds before machining.
+- **Result:** 5,454-triangle watertight binary STL (`spline_coupler.stl`, 0 bad edges, 0 warnings).
+
+---
+
+## Key Features
+
+- **Interruptible Multi-Step AI Agent:** Runs a Measure → Build → Inspect → Fix loop (up to 6 steps) with live streaming thoughts, a **Stop** button, and live **Interrupt & Send** steering mid-run.
+- **Built-In Geometry Inspection Tools:** Native 256-slab CT-section analyzer (`measure_part`, `find_spline`) plus sandboxed read-only Python 3 STL scripting (`run_geometry_script`) so the AI measures real geometry instead of guessing.
+- **Coordinate with Grok Bot:** Dedicated composer button that works alongside the built-in AI as a team via signed HMAC-SHA256 webhooks and local IPC replies.
+- **Multi-Part Interactive 3D Viewport:** Per-part click-to-select opacity slider, color picker, right-side Parts hide/show strip, and keyboard/grab Slide, Rotate, and Resize controls with `Apply to Code`.
+- **Laser Dots, Paired Alignment & Right-Click Drill Modal:** Right-click any surface to either place/fine-tune a named laser dot (with cross-tab dropdowns and 1-click Kabsch/Umeyama **Align Parts**) or **Drill a Hole** (M6–M12 presets, Through with both-ends overshoot or Blind, live 3D orange drill-cylinder preview).
+- **3D Scanner Import & Wire-EDM Export:** Import `.stl`, `.obj`, `.ply`, `.usdz`, `.glb`/`.gltf`, `.3mf`, `.off`, `.amf`, `.svg`, `.dxf`; export AutoCAD-compatible 2D CAD drawings and wire-EDM `.dxf` profiles.
+- **Multi-Tab Projects & Unlimited History:** Saves plain `.scad` alongside a `.aicad.json` project sidecar preserving tabs, chat history, pins, and full undo/redo history.
+
+---
 
 ## Requirements
 
-- macOS 14 or later, Apple Silicon
-- Xcode 15 or later (Swift 5.9+)
-- OpenSCAD, used as the compiler. This project looks for:
-  - `/Applications/OpenSCAD.app/Contents/MacOS/OpenSCAD`
-  - `/opt/homebrew/bin/openscad`
-  - `/usr/local/bin/openscad`
-  - `openscad` on `PATH`
-- An xAI Grok API key
+- macOS 14+ on Apple Silicon (M-series)
+- Xcode 15+ (Swift 5.9+)
+- [OpenSCAD](https://openscad.org/) installed at `/Applications/OpenSCAD.app/Contents/MacOS/OpenSCAD` (or via Homebrew on `PATH`)
+- An xAI API key (stored in macOS Keychain via **Settings ⌘,**, or via `XAI_API_KEY`)
 
-## Open the project
+---
 
-In Finder, open `Package.swift` with Xcode, or from Terminal:
+## Build & Run
 
 ```bash
-cd ~/Dropbox/dev/AIcad
-open Package.swift
-```
-
-Then press Run in Xcode.
-
-Or build and launch from Terminal:
-
-```bash
-cd ~/Dropbox/dev/AIcad
-swift run
-```
-
-## Build a double-clickable app
-
-```bash
-cd ~/Dropbox/dev/AIcad
+# Build a double-clickable macOS app bundle (AIcad.app)
 ./build-app.sh
 open AIcad.app
-```
 
-`AIcad.app` is written next to this README. You can double-click it in Finder.
+# Or run directly via SwiftPM
+swift run
 
-## Grok API key
-
-Open **Settings** with **⌘,**.
-
-Paste the key into the masked field and click **Save Key**. The key is stored in the macOS Keychain. If the Keychain is unavailable, it is stored in app preferences.
-
-If no key is saved, AIcad uses the `XAI_API_KEY` environment variable. If that is not set either, it reads and trims `~/.ssh/openai.key`. If that file is missing, it reads the key listed under the `grok key:` label in `~/.ssh/openAI.keys`. Settings says which file the key was loaded from.
-
-Default model: `grok-4.20-0309-reasoning` (fast reasoning that streams its thoughts live). You can pick another model or type one:
-
-- `grok-4.7`
-- `grok-4.7-latest`
-- `grok-4.6`
-- `grok-4.5`
-- `grok-4.3`
-- `grok-4.20-0309-reasoning`
-- `grok-4.20-0309-non-reasoning`
-- `grok-4.20-multi-agent-0309`
-
-Requests go to `https://api.x.ai/v1/chat/completions`.
-
-## Use
-
-1. Type a description, for example “Phone stand with 60° tilt”.
-2. Press **↩** or click **Send**. Press **⇧↩** to insert a newline.
-3. Grok returns the full OpenSCAD model, and AIcad compiles it to STL and shows it.
-4. Ask for changes such as “make it 5 mm taller”, “round the edges”, or “add screw holes”. The current code is sent with every request.
-5. If OpenSCAD fails, click **Ask Grok to Fix**.
-6. Open **OpenSCAD Code** to edit the source yourself, then click **Re-render**.
-
-Menus and toolbar:
-
-- **New Project** (⌘N)
-- **Open .scad** (⌘O)
-- **Save .scad** (⌘S), **Save .scad As…** (⇧⌘S)
-- **Export STL** (⇧⌘E) and **Export 3MF**
-- **Re-render** (⌘R)
-- **Settings** (⌘,)
-
-The preview supports drag to orbit, scroll to zoom, Reset View, and a solid/wireframe toggle. The grid is 10 mm minor and 50 mm major. Dimensions are shown in millimeters.
-
-## Tests
-
-```bash
-cd ~/Dropbox/dev/AIcad
+# Run the full test suite (140 tests)
 swift test
 ```
 
-The tests cover binary and ASCII STL parsing and extraction of OpenSCAD code from Grok replies.
+---
 
-## Local IPC server
+## Local HTTP IPC
 
-When AIcad launches it starts a small HTTP server on `127.0.0.1` only, default port `47821`. Change the port with the `AICAD_IPC_PORT` environment variable or in Settings. It stops when AIcad quits. It is not reachable from other machines.
+AIcad runs a localhost-only HTTP server on `127.0.0.1:47821` (configurable via `AICAD_IPC_PORT` or Settings) for automation and external assistant coordination:
 
-| Method | Path | What it does |
+| Method | Endpoint | Purpose |
 | --- | --- | --- |
-| GET | `/health` or `/status` | JSON status: busy/rendering state, model, OpenSCAD path, `sizeX`/`sizeY`/`sizeZ`, triangle count, last error, message count, and current `scadCode`. |
-| GET | `/messages` | Chat history as JSON. |
-| POST | `/prompt` | JSON `{"prompt":"...","wait":true}`. Sends the prompt through the same Grok and OpenSCAD pipeline as the chat pane. `wait` defaults to true; the response includes the assistant reply, `scadCode`, render stats, and any error. With `"wait": false` it returns 202 immediately. |
-| POST | `/scad` | JSON `{"code":"..."}`. Replaces the OpenSCAD code, re-renders, and returns render stats or the error. |
-| POST | `/clear` | Clears the chat and project. |
-| GET | `/render.png` | PNG snapshot of the 3D viewport. Optional `width` and `height`, `angle=front\|iso\|top\|side\|back\|left`, or `yaw` and `pitch` in degrees. If no viewport is attached, falls back to an OpenSCAD PNG render. |
-
-Examples:
-
-```bash
-curl -s http://127.0.0.1:47821/status
-curl -s http://127.0.0.1:47821/messages
-curl -s -X POST http://127.0.0.1:47821/prompt -H 'Content-Type: application/json' \
-  -d '{"prompt":"Phone stand with 60 degree tilt","wait":true}'
-curl -s -X POST http://127.0.0.1:47821/scad -H 'Content-Type: application/json' \
-  -d '{"code":"$fn = 64;\ncube([20, 20, 10]);"}'
-curl -s -X POST http://127.0.0.1:47821/clear
-curl -s "http://127.0.0.1:47821/render.png?width=1200&height=900&angle=iso" -o preview.png
-```
-
-## Working indicator
-
-While Grok is answering or OpenSCAD is rendering, AIcad shows a highlighted working banner at the bottom of the chat, a status pill in the toolbar, and a pill over the 3D view. Each shows a spinner, the current stage (for example "Asking Grok (grok-4.7)…"), a live elapsed timer, and a **Cancel** button.
-
-## Live streaming
-
-Grok responses are streamed (SSE). While Grok thinks, its thoughts appear in a collapsible "Thinking…" box in the chat, and the reply streams into the chat as it is written, next to the spinner, elapsed timer, and Cancel button.
-
-## Visual self-review
-
-"Visual Review" is on by default (chat header and Settings). After Grok writes a model and OpenSCAD renders it, AIcad captures an isometric snapshot of the 3D view and sends it to Grok with the dimensions and the original request. Grok inspects proportions, floating or missing geometry, smoothness, and fidelity to the request. If it returns a new OpenSCAD block, AIcad applies and re-renders it. This automatic pass runs at most once per prompt. **Review Render** in the chat header asks Grok to inspect the current render at any time. Over IPC, `POST /review` does the same.
-
-## Saved context
-
-Saving a `.scad` file also writes `<stem>.aicad.json` beside it, with the Grok model, the chat history (including visual-review critiques), and the last render dimensions and triangle count. The `.scad` file stays plain OpenSCAD. Opening a `.scad` file, or its `.aicad.json` sidecar, restores that chat history so later prompts continue with the full design background.
-
-
-## Importing models and laser dots
-
-Use **Import Model…** (File menu, ⌘I) or drop an STL, 3MF, OFF, AMF, SVG, DXF, or OBJ file onto the 3D view. OBJ files are converted to binary STL. Imported files are stored in the project's assets/ folder and copied when the project is saved elsewhere.
-
-Use **Laser Dot** to mark the model surface. Colors cycle automatically through red, green, blue, yellow, cyan, magenta, and orange, or you can choose a color from the adjacent menu. Grok can also request a colored laser dot to clarify a location or direction.
-
-Undo (⌘Z), Redo (⇧⌘Z), and **History** move through the unlimited history saved in the project's .aicad.json sidecar.
-
-Additional local IPC endpoints:
-- POST /import: {"path": "/path/to/model.stl"}
-- POST /pin: {"label": "South side", "color": "green", "x": 0, "y": -40, "z": 60, "normalX": 0, "normalY": -1, "normalZ": 0, "sendToGrok": false}
-- POST /pins/clear
-- POST /undo, POST /redo
-- GET /history
-- POST /history: {"index": 0}
+| `GET` | `/health` or `/status` | Project state, active tab, render stats, parts list, pins, and current `.scad` code |
+| `GET` | `/render.png` | Live 3D viewport snapshot (`width`, `height`, `angle=front\|iso\|top\|side\|back\|left`) |
+| `POST` | `/open` | Open a `.scad` / `.aicad.json` project |
+| `POST` | `/save` | Save the active project and `.aicad.json` context |
+| `POST` | `/prompt` | Send a prompt through the AI + OpenSCAD pipeline |
+| `POST` | `/ai/stop` | Cancel an in-flight AI run |
+| `POST` | `/chat/assistant` | Post a reply directly into AIcad's chat pane |
+| `POST` | `/pin`, `/pin/align`, `/hole/drill` | Programmatic laser dots, paired-dot alignment, and hole drilling |
+| `POST` | `/analyze/spline`, `/analyze/contact` | Fast 6-side CT-scan spline finder and contact analysis |
+| `POST` | `/drawing/2d`, `/export/dxf` | 2D engineering drawing and wire-EDM DXF export |
