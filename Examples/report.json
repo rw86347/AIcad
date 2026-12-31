@@ -1,0 +1,142 @@
+[
+  {
+    "file": "final/ev_pair_1/motor_netgain_hyper9.stl",
+    "original_triangles": 179132,
+    "triangles": 56999,
+    "extents": [
+      405.6,
+      235.0,
+      277.5
+    ],
+    "original_extents": [
+      405.5,
+      235.0,
+      277.5
+    ],
+    "bounds": [
+      [
+        -202.8,
+        -117.5,
+        0.0
+      ],
+      [
+        202.8,
+        117.5,
+        277.5
+      ]
+    ],
+    "watertight": false,
+    "parts_before": 1190,
+    "parts_kept": 65,
+    "shift": [
+      -371.71,
+      -0.001,
+      377.501
+    ]
+  },
+  {
+    "file": "final/ev_pair_1/transmission_t5_manual.stl",
+    "original_triangles": 800000,
+    "triangles": 54993,
+    "extents": [
+      692.84,
+      247.99,
+      293.04
+    ],
+    "original_extents": [
+      692.85,
+      247.73,
+      293.14
+    ],
+    "bounds": [
+      [
+        -346.42,
+        -123.99,
+        0.0
+      ],
+      [
+        346.42,
+        123.99,
+        293.04
+      ]
+    ],
+    "watertight": false,
+    "parts_before": 44,
+    "parts_kept": 1,
+    "shift": [
+      34.135,
+      -7.192,
+      229.566
+    ]
+  },
+  {
+    "file": "final/ev_pair_2/motor_netgain_hyper12.stl",
+    "original_triangles": 173094,
+    "triangles": 59502,
+    "extents": [
+      350.0,
+      416.0,
+      440.01
+    ],
+    "original_extents": [
+      350.0,
+      416.0,
+      440.0
+    ],
+    "bounds": [
+      [
+        -175.0,
+        -208.0,
+        0.0
+      ],
+      [
+        175.0,
+        208.0,
+        440.01
+      ]
+    ],
+    "watertight": false,
+    "parts_before": 50,
+    "parts_kept": 46,
+    "shift": [
+      -0.0,
+      -39.5,
+      20.012
+    ]
+  },
+  {
+    "file": "final/ev_pair_2/transmission_zf_8hp70x.stl",
+    "original_triangles": 599999,
+    "triangles": 54991,
+    "extents": [
+      439.95,
+      366.8,
+      695.07
+    ],
+    "original_extents": [
+      440.0,
+      367.13,
+      695.11
+    ],
+    "bounds": [
+      [
+        -219.97,
+        -183.4,
+        0.0
+      ],
+      [
+        219.97,
+        183.4,
+        695.07
+      ]
+    ],
+    "watertight": false,
+    "parts_before": 8,
+    "parts_kept": 1,
+    "shift": [
+      45.556,
+      -18.72,
+      561.643
+    ]
+  }
+]

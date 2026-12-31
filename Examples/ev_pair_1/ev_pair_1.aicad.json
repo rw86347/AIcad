@@ -1,0 +1,68 @@
+{
+  "activeTabID" : "4C2F492E-B7E5-4727-8E68-0F76566123E6",
+  "model" : "grok-4.20-0309-reasoning",
+  "savedAt" : "reference:820326782.951759",
+  "scadFileName" : "ev_pair_1.scad",
+  "tabs" : [
+    {
+      "history" : {
+        "entries" : [
+          {
+            "id" : "508D87A4-DBD9-4EDE-8943-07A302D45EEC",
+            "messageCount" : 0,
+            "pins" : [
+
+            ],
+            "scadCode" : "\/\/ NetGain HyPer 9 \/ 9HV EV Motor\nimport(\"assets\/motor_netgain_hyper9.stl\", convexity=4);\n",
+            "summary" : "Opened ev_pair_1.scad",
+            "timestamp" : "reference:820326712.961889"
+          }
+        ],
+        "index" : 0
+      },
+      "id" : "CE8B27E3-6E57-41DE-B330-A95F3034737B",
+      "isMockup" : false,
+      "lastStats" : {
+        "maxX" : 202.8018035888672,
+        "maxY" : 117.49646759033203,
+        "maxZ" : 277.5022277832031,
+        "minX" : -202.8018035888672,
+        "minY" : -117.50394439697266,
+        "minZ" : 0,
+        "sizeX" : 405.6036071777344,
+        "sizeY" : 235.0004119873047,
+        "sizeZ" : 277.5022277832031,
+        "triangleCount" : 56999
+      },
+      "messages" : [
+
+      ],
+      "name" : "Main",
+      "pins" : [
+
+      ],
+      "scadCode" : "\/\/ NetGain HyPer 9 \/ 9HV EV Motor\nimport(\"assets\/motor_netgain_hyper9.stl\", convexity=4);\n",
+      "slug" : "main"
+    },
+    {
+      "history" : {
+        "entries" : [
+
+        ],
+        "index" : -1
+      },
+      "id" : "4C2F492E-B7E5-4727-8E68-0F76566123E6",
+      "isMockup" : false,
+      "messages" : [
+
+      ],
+      "name" : "Transmission",
+      "pins" : [
+
+      ],
+      "scadCode" : "",
+      "slug" : "transmission"
+    }
+  ],
+  "version" : 3
+}

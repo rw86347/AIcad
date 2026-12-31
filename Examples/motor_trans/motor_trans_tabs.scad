@@ -1,15 +1,8 @@
-// Imported base object: motor_nema23.stl (57.20 x 75.20 x 57.20 mm)
-// Normalized: centered on X/Y, resting flat on Z = 0.
-// Normalized bounds: X: [-28.60, 28.60], Y: [-37.60, 37.60], Z: [0, 57.20]
-module imported_part() {
-    translate([-1172.1705, 83, -29.2238])
-        import("assets/motor_nema23.stl", convexity = 10);
-}
-
-difference() {
-    union() {
-        imported_part();
-        // Additions go here
-    }
-    // Subtractions go here
-}
+use <parts/main.scad>;
+use <parts/adapter_plate.scad>;
+use <parts/transmission.scad>;
+thickness = 9.525;
+clocking = 18;
+color("SteelBlue") adapter_plate();
+color("Silver") translate([0, -28.6, -17]) rotate([-90, 0, 0]) main();
+color("Orange") translate([0, 0, thickness]) rotate([0, 0, clocking]) transmission();
