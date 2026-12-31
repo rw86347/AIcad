@@ -89,13 +89,19 @@ struct ChatPaneView: View {
                 .disabled(store.mesh == nil)
                 .help("Capture Top, Bottom, Mating Seam, and Isometric inspection views into the chat")
                 Button {
-                    if store.lastFitTestReport != nil {
+                    if store.lastAssemblyFitReport != nil || store.lastFitTestReport != nil {
                         store.showFitTestDetailSheet = true
                     } else {
                         store.runFitTestFromUI()
                     }
                 } label: {
-                    if let r = store.lastFitTestReport {
+                    if let a = store.lastAssemblyFitReport {
+                        HStack(spacing: 4) {
+                            Image(systemName: a.overallPass ? "checkmark.seal.fill" : "exclamationmark.triangle.fill")
+                                .foregroundStyle(a.overallPass ? .green : .red)
+                            Text(a.overallPass ? "Fit-Test \(a.passCount)/\(a.totalCheckCount)" : "Fit-Test \(a.failCount) FAIL")
+                        }
+                    } else if let r = store.lastFitTestReport {
                         HStack(spacing: 4) {
                             Image(systemName: r.overallPass ? "checkmark.seal.fill" : "exclamationmark.triangle.fill")
                                 .foregroundStyle(r.overallPass ? .green : .red)
@@ -106,8 +112,8 @@ struct ChatPaneView: View {
                     }
                 }
                 .controlSize(.small)
-                .disabled(store.tabs.count < 3 && store.lastFitTestReport == nil)
-                .help(store.lastFitTestReport != nil ? "View Fit-Test report details, re-run, or ask AI to fix" : "Run the GD&T Datum A/B/C Fit-Test Suite (flush mating, coaxial centering, virtual bolts & steel webs)")
+                .disabled(store.mesh == nil && store.tabs.count < 3 && store.lastFitTestReport == nil && store.lastAssemblyFitReport == nil)
+                .help("Run Assembly Fit-Test (3D interference, ASME Y14.5 coaxiality, ISO 286 clearance, SAE J499 spline clocking) or Feature Reconstruction")
                 Button {
                     store.startHoleWizardFromUI()
                 } label: {

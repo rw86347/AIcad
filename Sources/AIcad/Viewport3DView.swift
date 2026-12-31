@@ -340,6 +340,15 @@ struct SceneKitContainer: NSViewRepresentable {
             coordinator.showDrillPreview(store.drillPreviewCylinder, placement: store.placement)
             coordinator.showPins(store.pins, pending: store.isDrillModeActive ? nil : store.pendingPin, placement: store.placement)
         }
+        if coordinator.collisionOverlayRevision != store.collisionOverlayRevision || coordinator.collisionOverlayGeometry != store.geometryRevision {
+            coordinator.collisionOverlayRevision = store.collisionOverlayRevision
+            coordinator.collisionOverlayGeometry = store.geometryRevision
+            coordinator.showCollisionOverlay(
+                store.lastAssemblyFitReport?.collisionBoxes ?? [],
+                visible: store.showCollisionOverlay,
+                placement: store.placement
+            )
+        }
         if coordinator.cameraResetToken != store.cameraResetToken {
             coordinator.cameraResetToken = store.cameraResetToken
             coordinator.frameModel(in: view)
@@ -459,6 +468,40 @@ struct SceneKitContainer: NSViewRepresentable {
 
         var drillPreviewRevision = -1
         var drillPreviewGeometry = -1
+        var collisionOverlayRevision = -1
+        var collisionOverlayGeometry = -1
+
+        /// Renders detected 3D interference regions in bright translucent red when fit-test collision highlight is active.
+        func showCollisionOverlay(_ boxes: [CollisionBox], visible: Bool, placement: ModelCoordinates.Placement) {
+            zUpRoot.childNode(withName: "collisionOverlayNode", recursively: false)?.removeFromParentNode()
+            guard visible, !boxes.isEmpty else { return }
+            let root = SCNNode()
+            root.name = "collisionOverlayNode"
+            let mat = SCNMaterial()
+            mat.diffuse.contents = NSColor(srgbRed: 1.0, green: 0.08, blue: 0.08, alpha: 1.0)
+            mat.emission.contents = NSColor(srgbRed: 0.65, green: 0.04, blue: 0.04, alpha: 1.0)
+            mat.lightingModel = .blinn
+            mat.isDoubleSided = true
+            mat.writesToDepthBuffer = false
+            mat.readsFromDepthBuffer = false
+            for box in boxes {
+                let sz = box.size
+                let geo = SCNBox(
+                    width: CGFloat(max(sz.x, 0.35)),
+                    height: CGFloat(max(sz.y, 0.35)),
+                    length: CGFloat(max(sz.z, 0.35)),
+                    chamferRadius: 0
+                )
+                geo.materials = [mat]
+                let child = SCNNode(geometry: geo)
+                let local = ModelCoordinates.geometryLocal(fromOpenSCAD: box.center, placement: placement)
+                child.simdPosition = SIMD3<Float>(Float(local.x), Float(local.y), Float(local.z))
+                child.opacity = 0.58
+                child.renderingOrder = 60
+                root.addChildNode(child)
+            }
+            zUpRoot.addChildNode(root)
+        }
 
         /// Live translucent drill-bit preview while the right-click modal is in Drill a Hole mode.
         func showDrillPreview(_ cylinder: DrillHoleCode.Cylinder?, placement: ModelCoordinates.Placement) {

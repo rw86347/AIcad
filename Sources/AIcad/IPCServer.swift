@@ -297,6 +297,10 @@ enum IPCRouter {
             return await analyzeContactEndpoint(request)
         case ("POST", "/analyze/spline"):
             return await analyzeSplineEndpoint(request)
+        case ("POST", "/analyze/assembly-fit"):
+            return await analyzeAssemblyFitEndpoint(request)
+        case ("POST", "/repair/reconstruct-feature"):
+            return await reconstructFeatureEndpoint(request)
         case ("POST", "/fit-test"):
             return await fitTestEndpoint(request)
         case ("POST", "/camera/inspect"), ("GET", "/camera/inspect"):
@@ -913,11 +917,18 @@ enum IPCRouter {
             return .error("AIcad store is not ready", status: 503)
         }
         let body = (try? JSONSerialization.jsonObject(with: request.body) as? [String: Any]) ?? [:]
+        let mode = (body["mode"] as? String)?.lowercased()
+        let tabName = body["tab"] as? String
         let assembly = body["assembly"] as? String
         let plate = body["plate"] as? String
         let partA = body["partA"] as? String
         let partB = body["partB"] as? String
         let process = body["process"] as? String
+
+        if mode == "assembly" || mode == "single_tab" || mode == "multipart" {
+            return await analyzeAssemblyFitEndpoint(request)
+        }
+
         let report: FitTestReport? = await MainActor.run {
             Task {
                 await store.runFitTest(
@@ -930,10 +941,21 @@ enum IPCRouter {
                 )
             }
         }.value
-        guard let report else {
-            return .error("No Assembly tab combining an adapter plate and 2 parts was found (or meshes failed to render).", status: 400)
+        if let report {
+            return .json(report.jsonObject())
         }
-        return .json(report.jsonObject())
+
+        // Fallback to single-tab multi-part assembly fit-test when active tab has 2+ parts
+        let asmReport: AssemblyFitTestReport? = await MainActor.run {
+            Task {
+                await store.runAssemblyFitTest(tabName: tabName ?? assembly, appendChatSummary: false)
+            }
+        }.value
+        if let asmReport {
+            return .json(asmReport.jsonObject())
+        }
+
+        return .error("No multi-part Assembly tab (2+ parts) or 3-tab adapter plate assembly was found.", status: 400)
     }
 
 

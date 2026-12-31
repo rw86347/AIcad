@@ -118,6 +118,11 @@ final class CADStore: ObservableObject {
     @Published var activeDrawing2DPNG: Data?
     @Published var showFitTestDetailSheet = false
     @Published var lastFitTestReport: FitTestReport?
+    @Published var lastAssemblyFitReport: AssemblyFitTestReport?
+    @Published var showCollisionOverlay = false
+    @Published var collisionOverlayRevision = 0
+    @Published var lastFeatureReconstruction: FeatureReconstructionResult?
+    @Published var isRunningFeatureReconstruct = false
     var lastInspectionPNG: Data?
     var lastInspectionPath: String?
     /// Hole verification report attached to each chat proof-sheet thumbnail (keyed by message id).
@@ -133,7 +138,7 @@ final class CADStore: ObservableObject {
     var cancelRequested = false
     @Published var isCoordinatingWithGrokBot = false
 
-    var isBusy: Bool { isSending || isRendering || isRunningFitTest || isRunningHoleVerification }
+    var isBusy: Bool { isSending || isRendering || isRunningFitTest || isRunningHoleVerification || isRunningFeatureReconstruct }
 
     let settings = AppSettings.shared
 
@@ -181,6 +186,10 @@ final class CADStore: ObservableObject {
         untitledDirectory = nil
         pendingPin = nil
         pendingPinRevision += 1
+        lastAssemblyFitReport = nil
+        showCollisionOverlay = false
+        collisionOverlayRevision += 1
+        lastFeatureReconstruction = nil
         overlay = nil
         overlayMeshSource = nil
         overlayRevision += 1

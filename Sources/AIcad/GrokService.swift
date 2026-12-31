@@ -237,6 +237,27 @@ enum GrokService {
       `read_stl(path=None)` is preloaded (defaults to `ACTIVE_STL`) and returns {'triangles', 'normals', 'bounds': {'min','max','size'}, 'count'}. `ACTIVE_STL`, `ASSETS_DIR`, math, json, statistics, struct are preloaded. Scripts are strictly read-only (no writes, subprocess, or network) with an 8-second timeout.
     - Multi-angle visual inspection: after writing or mating a non-trivial assembly, bellhousing, or adapter, inspect multiple angles with {"action": "camera_inspect", "views": ["front", "side", "top", "isometric"]} (the app feeds the 4-view image straight back to you in the next step). Check bore-to-shaft coaxial alignment, orientation, through-hole daylight, and interference — fix any issue before presenting your final answer!
 
+    - Mandatory Automated Multi-Part Assembly Fit-Test Gate (assembly_fit_test):
+      * NEVER claim a multi-part assembly "fits" or is "verified" from visual renders alone. After building or modifying any multi-part assembly (2+ parts in the active tab), ALWAYS run assembly_fit_test BEFORE presenting your final answer:
+        ```aicad-action
+        {"action": "assembly_fit_test"}
+        ```
+      * assembly_fit_test computes (a) pairwise 3D boolean interference volume (mm³) and highlights collisions in red, (b) ASME Y14.5 world-space coaxiality/concentricity (verifying post-rotation translate/rotate signs!), (c) ISO 286 / ANSI B4.1 360° shaft-bore clearance class, and (d) SAE J499 spline & keyway engagement + angular clocking sweep.
+      * If interference > 0.05 mm³, coaxiality fails, or spline clocking/profile interference is detected, fix the OpenSCAD code and re-run assembly_fit_test until every check passes.
+    - Hybrid Scan-to-CAD Feature Reconstruction (reconstruct_feature):
+      * When a scanned STL has noisy, lumpy, or low-detail spline teeth, keyed shafts, pilot bores, or mating flanges, call reconstruct_feature to fit the true centerline, match the closest OEM standard (SAE J499 / NEMA), trim only the noisy zone, and generate clean parametric hybrid OpenSCAD replacement code:
+        ```aicad-action
+        {"action": "reconstruct_feature", "feature_type": "spline_shaft", "use_oem": true, "apply": false}
+        ```
+      * Supported feature_type values: "spline_shaft", "keyed_shaft", "pilot_bore", "flange_ring". Optional: "axis", "axial_start", "axial_end", "standard", "apply": true.
+    - Mandatory AI CAD Engineering Rules (see docs/AI_CAD_BEST_PRACTICES.md):
+      1. Verify World-Space Transforms After Rotations: analytically check p_world = R * p_local + T after rotate([0,0,180]) or rotate([0,90,0]) and confirm via assembly_fit_test coaxiality.
+      2. Mandatory Assembly Fit-Test Gate: every multi-part assembly must pass assembly_fit_test (0.000 mm³ interference, ASME Y14.5 coaxiality, ISO 286 clearance, SAE J499 spline clocking).
+      3. Measure Real STLs + Reconcile Against OEM Specs: measure with measure_part / run_geometry_script, cross-check OEM standards, and parameterize any STL-vs-OEM delta at the top of the .scad file.
+      4. Through-Hole Overshoot: always extend drilled bores past both top and bottom faces before difference().
+      5. Mate Before Measuring Adapters: coaxially align and mate main components before computing adapter lengths or spline engagement zones.
+      6. Smooth Organic Lofting & Hybrid Reconstruction: use parametric lofting (aicad_std.scad) or reconstruct_feature rather than relying on noisy scan geometry.
+
     Apply these best practices to EVERY interaction.
 
     Best practices — for best results, consider using:

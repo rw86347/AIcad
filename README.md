@@ -52,6 +52,7 @@ The coupler joins the two completely different shaft interfaces on a single coax
 ## Key Features
 
 - **Interruptible Multi-Step AI Agent:** Runs a Measure → Build → Inspect → Fix loop (up to 6 steps) with live streaming thoughts, a **Stop** button, and live **Interrupt & Send** steering mid-run.
+- **Automated Multi-Part Assembly Fit-Test & Low-Detail Feature Repair:** Single-tab pairwise 3D interference volume (`mm³`) with red 3D collision highlighting, ASME Y14.5 world-space coaxiality, ISO 286 / ANSI B4.1 360° shaft–bore clearance classification, SAE J499 spline & keyway angular clocking sweep, and 1-click parametric hybrid feature reconstruction (`reconstruct_feature`) for noisy scanned splines/shafts/bores. See [AI CAD Engineering Best Practices](docs/AI_CAD_BEST_PRACTICES.md).
 - **Built-In Geometry Inspection Tools:** Native 256-slab CT-section analyzer (`measure_part`, `find_spline`) plus sandboxed read-only Python 3 STL scripting (`run_geometry_script`) so the AI measures real geometry instead of guessing.
 - **Coordinate with Grok Bot:** Dedicated composer button that works alongside the built-in AI as a team via signed HMAC-SHA256 webhooks and local IPC replies.
 - **Multi-Part Interactive 3D Viewport:** Per-part click-to-select opacity slider, color picker, right-side Parts hide/show strip, and keyboard/grab Slide, Rotate, and Resize controls with `Apply to Code`.
@@ -101,4 +102,6 @@ AIcad runs a localhost-only HTTP server on `127.0.0.1:47821` (configurable via `
 | `POST` | `/chat/assistant` | Post a reply directly into AIcad's chat pane |
 | `POST` | `/pin`, `/pin/align`, `/hole/drill` | Programmatic laser dots, paired-dot alignment, and hole drilling |
 | `POST` | `/analyze/spline`, `/analyze/contact` | Fast 6-side CT-scan spline finder and contact analysis |
+| `POST` | `/analyze/assembly-fit`, `/fit-test` | Pairwise 3D interference (`mm³`), ASME Y14.5 coaxiality, ISO 286 clearance & SAE J499 spline clocking |
+| `POST` | `/repair/reconstruct-feature` | Fit noisy scanned spline/keyed shaft/pilot bore to OEM standards & generate clean hybrid `.scad` |
 | `POST` | `/drawing/2d`, `/export/dxf` | 2D engineering drawing and wire-EDM DXF export |

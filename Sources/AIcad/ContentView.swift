@@ -146,10 +146,8 @@ struct ContentView: View {
             store.showOpenSCADCode.toggle()
         }
         .sheet(isPresented: $store.showFitTestDetailSheet) {
-            if let report = store.lastFitTestReport {
-                FitTestDetailSheet(report: report)
-                    .environmentObject(store)
-            }
+            FitTestDetailSheet()
+                .environmentObject(store)
         }
         .onReceive(NotificationCenter.default.publisher(for: .aicadImport)) { _ in store.importModelPanel() }
         .onReceive(NotificationCenter.default.publisher(for: .aicadUndo)) { _ in store.undo() }

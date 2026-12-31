@@ -293,11 +293,17 @@ struct AIcadAction: Equatable {
     var stations: [Double]? = nil
     /// run_geometry_script Python source code.
     var code: String? = nil
+    var featureType: String? = nil
+    var axialStart: Double? = nil
+    var axialEnd: Double? = nil
+    var standard: String? = nil
+    var useOEM: Bool? = nil
+    var apply: Bool? = nil
 
     /// True when this action gathers geometry/visual measurements inside the multi-step AI agent loop.
     var isInspectionToolAction: Bool {
         switch action {
-        case "measure_part", "run_geometry_script", "geometry_script", "python_inspect", "camera_inspect":
+        case "measure_part", "run_geometry_script", "geometry_script", "python_inspect", "camera_inspect", "assembly_fit_test", "reconstruct_feature":
             return true
         default:
             return false
@@ -406,6 +412,10 @@ struct AIcadAction: Equatable {
             return "Exported the wire-EDM AutoCAD R2000 (.dxf) file in millimeters."
         case "run_fit_test":
             return "Running the automated CAD Fit-Test Suite (Datum A flush faces, Datum B coaxial centering, Datum C virtual bolt & nut clearance)."
+        case "assembly_fit_test":
+            return "Running the Multi-Part Assembly Fit-Test (pairwise 3D interference, ASME Y14.5 coaxiality, ISO 286 clearance, and SAE J499 spline/keyway clocking)."
+        case "reconstruct_feature":
+            return "Reconstructing a clean parametric feature from the scanned 3D mesh."
         case "create_mockup":
             let mockName = AIcadAction.cleaned(name) ?? AIcadAction.cleaned(tab) ?? "Mockup"
             return "I opened a temporary Mockup tab (\(mockName)) for you to check. Is this right?"
@@ -614,6 +624,12 @@ enum AIcadActionParser {
             parsed.options = AIcadAction.stringList(json["options"] ?? json["choices"])
             parsed.allowOther = AIcadAction.boolValue(json["allowOther"] ?? json["allow_other"])
             parsed.isMockup = AIcadAction.boolValue(json["isMockup"] ?? json["is_mockup"] ?? json["mockup"])
+            parsed.featureType = AIcadAction.cleaned((json["featureType"] as? String) ?? (json["feature_type"] as? String))
+            parsed.axialStart = AIcadAction.number(json["axialStart"] ?? json["axial_start"] ?? json["axialStartMm"])
+            parsed.axialEnd = AIcadAction.number(json["axialEnd"] ?? json["axial_end"] ?? json["axialEndMm"])
+            parsed.standard = AIcadAction.cleaned((json["standard"] as? String) ?? (json["overrideStandard"] as? String))
+            parsed.useOEM = AIcadAction.boolValue(json["useOEM"] ?? json["use_oem"] ?? json["useOEMDimensions"])
+            parsed.apply = AIcadAction.boolValue(json["apply"])
             parsed.axis = AIcadAction.cleaned(json["axis"] as? String)
             parsed.stations = AIcadAction.numbers(json["stations"])
             if let pyCode = (json["code"] as? String) ?? (json["script"] as? String) ?? (json["python"] as? String) {

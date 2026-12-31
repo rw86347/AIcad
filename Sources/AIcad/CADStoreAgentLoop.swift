@@ -354,6 +354,31 @@ extension CADStore {
                             beginStage("Step \(step)/\(Self.maxAgentSteps) · Running geometry script…")
                             let res = await runGeometryScriptAction(act)
                             toolReports.append(res.aiContextText)
+                        case "assembly_fit_test":
+                            beginStage("Step \(step)/\(Self.maxAgentSteps) · Running Assembly Fit-Test…")
+                            if let report = await runAssemblyFitTest(tabName: act.tab, appendChatSummary: false, showSheet: false) {
+                                toolReports.append(report.aiContextText())
+                            } else {
+                                toolReports.append("assembly_fit_test: active tab needs at least 2 distinct rendered assembly parts.")
+                            }
+                        case "reconstruct_feature":
+                            beginStage("Step \(step)/\(Self.maxAgentSteps) · Reconstructing parametric feature…")
+                            let ft = ReconstructFeatureType.parse(act.featureType)
+                            if let rec = await reconstructFeature(
+                                featureType: ft,
+                                tabName: act.tab,
+                                axisOverride: act.axis,
+                                axialStartMm: act.axialStart,
+                                axialEndMm: act.axialEnd,
+                                sourceImportPath: act.outputPath,
+                                overrideStandardID: act.standard,
+                                useOEMDimensions: act.useOEM ?? true,
+                                applyToTab: act.apply ?? false
+                            ) {
+                                toolReports.append(rec.aiContextText() + "\n\nGenerated SCAD:\n```openscad\n" + rec.generatedSCAD + "\n```")
+                            } else {
+                                toolReports.append("reconstruct_feature: no rendered 3D mesh available on the requested tab.")
+                            }
                         case "camera_inspect":
                             beginStage("Step \(step)/\(Self.maxAgentSteps) · Inspecting views…")
                             var body: [String: Any] = [:]

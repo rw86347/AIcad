@@ -3,13 +3,24 @@ import simd
 
 extension CADStore {
     /// Manual "Fit-Test" button in the UI.
+    /// Automatically runs single-tab Multi-Part Assembly Fit-Test when the active tab has 2+ rendered parts,
+    /// or falls back to the 3-tab Adapter Plate GD&T Fit-Test Suite.
     func runFitTestFromUI() {
         guard !isBusy, !isRunningFitTest else { return }
         Task {
+            if (mesh?.assemblyPartCount ?? 0) >= 2 {
+                if let report = await runAssemblyFitTest(appendChatSummary: true, showSheet: true) {
+                    statusText = report.summaryLine
+                    return
+                }
+            }
             if let report = await runFitTest(appendChatSummary: true) {
                 statusText = report.summaryLine
+                showFitTestDetailSheet = true
+            } else if mesh != nil {
+                showFitTestDetailSheet = true
             } else {
-                chatError = "Open or create an Assembly tab combining 2 parts and an adapter plate to run Fit-Test."
+                chatError = "Open a multi-part assembly tab or a 3-tab adapter plate project to run Fit-Test."
             }
         }
     }
