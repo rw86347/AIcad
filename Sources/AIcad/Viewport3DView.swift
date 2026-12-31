@@ -907,6 +907,8 @@ final class AIcadSCNView: SCNView {
     }
 
     override func mouseDown(with event: NSEvent) {
+        window?.makeFirstResponder(self)
+        UndoCommandRouter.shared.refresh()
         let p = convert(event.locationInWindow, from: nil)
         downPoint = p
         draggingPendingPin = false
@@ -998,6 +1000,10 @@ final class AIcadSCNView: SCNView {
             endPartGrab()
             downPoint = nil
             return
+        }
+        if store?.historyGestureActive == true {
+            store?.historyGestureActive = false
+            store?.breakHistoryCoalescing()
         }
         let wasSpecial = draggingOverlay || draggingPendingPin || draggingFloatingPin
         draggingOverlay = false

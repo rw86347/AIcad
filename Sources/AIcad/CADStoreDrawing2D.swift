@@ -110,8 +110,29 @@ extension CADStore {
         let tabName = "2D Drawing"
         let tabIndex: Int
         if let existing = tabs.firstIndex(where: { $0.drawing2D != nil || $0.name.caseInsensitiveCompare(tabName) == .orderedSame }) {
+            let isActiveDrawing = tabs[existing].id == activeTabID
+            if isActiveDrawing {
+                prepareHistoryChange()
+            } else {
+                ensureInactiveHistoryBaseline(existing)
+            }
             tabs[existing].drawing2D = doc
             tabs[existing].scadCode = "// 2D AutoCAD Wire-EDM Drawing extracted from \(doc.sourceTabName)\n"
+            if isActiveDrawing {
+                project.scadCode = tabs[existing].scadCode
+                activeDrawing2D = doc
+                activeDrawing2DPNG = png
+                pushHistory("Updated 2D drawing")
+            } else {
+                let tab = tabs[existing]
+                var entry = HistoryEntry(summary: "Updated 2D drawing", scadCode: tab.scadCode, pins: tab.pins, importedAsset: tab.importedAsset, messageCount: tab.messages.count)
+                var view = tabRuntime[tab.id]?.historyView ?? tab.history.current?.view ?? HistoryViewState()
+                view.drawing = doc
+                entry.view = view
+                tabs[existing].history.push(entry)
+                if tabRuntime[tab.id] != nil { tabRuntime[tab.id]?.historyView = view }
+                UndoCommandRouter.shared.noteProjectChange()
+            }
             tabIndex = existing
         } else {
             let slug = TabSlug.unique(for: tabName, taken: Set(tabs.map(\.slug)))

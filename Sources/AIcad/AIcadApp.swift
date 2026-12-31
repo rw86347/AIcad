@@ -75,15 +75,7 @@ struct AIcadApp: App {
                 }
             }
             CommandGroup(replacing: .undoRedo) {
-                Button("Undo") {
-                    NotificationCenter.default.post(name: .aicadUndo, object: nil)
-                }
-                .keyboardShortcut("z", modifiers: .command)
-
-                Button("Redo") {
-                    NotificationCenter.default.post(name: .aicadRedo, object: nil)
-                }
-                .keyboardShortcut("z", modifiers: [.command, .shift])
+                UndoMenuCommands(store: store, router: UndoCommandRouter.shared)
             }
             CommandGroup(after: .toolbar) {
                 Button(store.showOpenSCADCode ? "Hide OpenSCAD Code" : "Show OpenSCAD Code") {
@@ -110,6 +102,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
         NSApp.setActivationPolicy(.regular)
         NSApp.activate(ignoringOtherApps: true)
         IPCServer.shared.start()
+        UndoCommandRouter.shared.install()
     }
 
     func applicationWillTerminate(_ notification: Notification) {

@@ -112,6 +112,12 @@ final class CADStore: ObservableObject {
     var untitledDirectory: URL?
     /// Set while undo/redo/history jumps re-render, so those renders are not recorded again.
     var suppressHistory = false
+    var historyCoalescingKey: String?
+    var historyCoalescingEntryID: UUID?
+    var historyCoalescingTime = Date.distantPast
+    var historyGestureActive = false
+    var historyRenderTask: Task<Void, Never>?
+    var historyOverlayMeshes: [UUID: STLMesh] = [:]
 
     @Published var sendingTabID: UUID?
     @Published var activeDrawing2D: Drawing2DDocument?
@@ -164,6 +170,9 @@ final class CADStore: ObservableObject {
 
     func newProject() {
         resetTabs()
+        resetPartOpacityForTabChange()
+        historyOverlayMeshes = [:]
+        breakHistoryCoalescing()
         project = CADProjectState()
         messages = []
         draft = ""
@@ -262,6 +271,23 @@ final class CADStore: ObservableObject {
             for i in tabs.indices where tabs[i].history.entries.isEmpty {
                 tabs[i].history.push(HistoryEntry(summary: "Opened \(url.lastPathComponent)", scadCode: tabs[i].scadCode, pins: tabs[i].pins, importedAsset: tabs[i].importedAsset, messageCount: tabs[i].messages.count))
             }
+            for i in tabs.indices {
+                var stack = tabs[i].history
+                if stack.entries.isEmpty {
+                    stack.index = -1
+                } else {
+                    stack.index = min(max(stack.index, 0), stack.entries.count - 1)
+                }
+                if let current = stack.current,
+                   current.scadCode != tabs[i].scadCode || current.pins != tabs[i].pins || current.importedAsset != tabs[i].importedAsset {
+                    var recovered = HistoryEntry(summary: "Recovered saved changes", scadCode: tabs[i].scadCode, pins: tabs[i].pins, importedAsset: tabs[i].importedAsset, messageCount: tabs[i].messages.count)
+                    recovered.view = current.view
+                    stack.push(recovered)
+                }
+                tabs[i].history = stack
+            }
+            historyOverlayMeshes = [:]
+            breakHistoryCoalescing()
             loadActiveTab()
             if let lastUser = messages.last(where: { $0.role == .user && !$0.text.hasPrefix("Visual review") && !$0.text.hasPrefix("Review Render") }) {
                 lastUserRequest = lastUser.text
@@ -295,6 +321,8 @@ final class CADStore: ObservableObject {
     }
 
     private func writeSCAD(to url: URL) {
+        if hasUnrecordedHistoryChange { pushHistory("Manual code edit") }
+        breakHistoryCoalescing()
         let previousAssets = assetsDirectory
         do {
             try project.scadCode.write(to: url, atomically: true, encoding: .utf8)
@@ -381,6 +409,7 @@ final class CADStore: ObservableObject {
         let text = draft.trimmingCharacters(in: .whitespacesAndNewlines)
         guard !text.isEmpty else { return }
         draft = ""
+        UndoCommandRouter.shared.chatWasSent()
         if isSending {
             stopAI(appendNote: false)
         }
@@ -837,27 +866,28 @@ final class CADStore: ObservableObject {
             if !cancelRequested, AIcadActionParser.parse(from: reply.text).contains(where: { Self.isTabCreationAction($0) }) {
                 var appliedCode = false
                 if let code = reply.scadCode, code.trimmingCharacters(in: .whitespacesAndNewlines) != current.trimmingCharacters(in: .whitespacesAndNewlines) {
-                    recordManualEditIfNeeded()
+                    prepareHistoryChange()
                     project.scadCode = code.hasSuffix("\n") ? code : code + "\n"
-                    clearOverlay()
+                    clearOverlay(recordHistory: false)
                     project.isDirty = true
                     appliedCode = true
-                    await renderCurrent()
                     pushHistory("Visual review refinement")
+                    await renderCurrent()
                 }
                 await executeTabActions(in: reply.text, appliedCode: appliedCode, isCancelled: { self.cancelRequested })
                 return
             }
             if let code = reply.scadCode, code.trimmingCharacters(in: .whitespacesAndNewlines) != current.trimmingCharacters(in: .whitespacesAndNewlines) {
+                prepareHistoryChange()
                 project.scadCode = code.hasSuffix("\n") ? code : code + "\n"
-                clearOverlay()
+                clearOverlay(recordHistory: false)
                 project.isDirty = true
                 let message = ChatMessage(role: .assistant, text: assistantMessage(for: reply.text, appliedCode: true), appliedCode: true)
                 messages.append(message)
                 statusText = "AI refined the model after visual review"
                 isSending = false
-                await renderCurrent()
                 pushHistory("Visual review refinement")
+                await renderCurrent()
                 if !cancelRequested, let pin = AIcadActionParser.parse(from: reply.text).first(where: { $0.action == "place_pin" }) {
                     if let i = messages.firstIndex(where: { $0.id == message.id }) {
                         messages[i].text = assistantMessage(for: reply.text, appliedCode: true)

@@ -187,6 +187,7 @@ struct ChatPaneView: View {
     private var composer: some View {
         VStack(alignment: .leading, spacing: 8) {
             TextEditor(text: $store.draft)
+                .background(UndoEditorMarker(kind: .chat))
                 .font(.body)
                 .focused($inputFocused)
                 .frame(minHeight: 64, maxHeight: 120)
@@ -268,7 +269,8 @@ struct ChatPaneView: View {
             .padding(.vertical, 8)
 
             if store.showCodeDrawer {
-                TextEditor(text: $store.project.scadCode)
+                TextEditor(text: Binding(get: { store.project.scadCode }, set: { store.editSCADCode($0) }))
+                    .background(UndoEditorMarker(kind: .code))
                     .font(.system(.caption, design: .monospaced))
                     .frame(minHeight: 160, maxHeight: 280)
                     .scrollContentBackground(.hidden)
@@ -280,7 +282,7 @@ struct ChatPaneView: View {
                 HStack {
                     Spacer()
                     Button("Re-render") {
-                        Task { await store.renderCurrent(); store.recordManualEditIfNeeded() }
+                        Task { await store.rerenderAndRecordManualEdit() }
                     }
                     .disabled(store.isRendering)
                 }

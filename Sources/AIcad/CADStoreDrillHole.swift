@@ -181,25 +181,24 @@ extension CADStore {
             statusText = "Could not find this part in the OpenSCAD code to drill"
             return false
         }
-        if history.entries.isEmpty {
-            pushHistory("Before drilling " + note)
-        }
-        pushHistory("Before drilling " + note)
-        drillUndoNeedsAfterSnapshot = true
+        prepareHistoryChange()
         if let tabIndex = targetExternalTab {
-            tabs[tabIndex].scadCode = newSource
+            let targetID = tabs[tabIndex].id
+            if targetID == activeTabID {
+                project.scadCode = newSource
+                pushHistory("Drilled \(note)")
+            } else {
+                commitLinkedHistory("Drilled \(note)", tabID: targetID, before: tabs[tabIndex].scadCode, after: newSource)
+            }
             partsRevision += 1
             writePartModules()
         } else {
             project.scadCode = newSource
+            pushHistory("Drilled \(note)")
         }
         project.isDirty = true
         flushActiveTab()
         await renderCurrent()
-        if drillUndoNeedsAfterSnapshot {
-            drillUndoNeedsAfterSnapshot = false
-            pushHistory("Drilled " + note)
-        }
         let partSuffix = draft.partName.map { " in " + $0 } ?? ""
         statusText = "Drilled Ø" + DrillHoleCode.fmt(draft.diameter) + " mm " + kind + " at ("
             + String(format: "%.2f", center.x) + ", " + String(format: "%.2f", center.y) + ", " + String(format: "%.2f", center.z) + ")"

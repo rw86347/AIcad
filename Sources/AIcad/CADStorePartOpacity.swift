@@ -93,21 +93,25 @@ extension CADStore {
     @discardableResult
     func setPartOpacity(id: String, alpha: Double) -> Double {
         let value = PartOpacity.clamp(alpha)
+        prepareHistoryChange()
         partOpacities[id] = value
         if id == "overlay", overlay != nil {
             overlay?.opacity = value
         }
         partOpacityRevision += 1
+        pushViewHistory("Changed part opacity", coalescing: "opacity-\(id)")
         return value
     }
 
     func resetAllPartOpacities() {
+        prepareHistoryChange()
         partOpacities.removeAll()
         partCustomColors.removeAll()
         if overlay != nil {
             overlay?.opacity = 1.0
         }
         partOpacityRevision += 1
+        pushHistory("Reset part appearance")
     }
 
     /// Called when the active tab changes: chosen alphas last until Reset All or a tab change.
@@ -193,11 +197,13 @@ extension CADStore {
     }
 
     func setPartColor(id: String, rgb: [Double]?) {
+        prepareHistoryChange()
         if let rgb, rgb.count >= 3 {
             partCustomColors[id] = Array(rgb.prefix(3)).map { min(1, max(0, $0)) }
         } else {
             partCustomColors.removeValue(forKey: id)
         }
         partOpacityRevision += 1
+        pushViewHistory("Changed part color", coalescing: "color-\(id)")
     }
 }

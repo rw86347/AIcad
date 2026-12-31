@@ -47,6 +47,7 @@ extension CADStore {
         } else {
             pin.label = trimmed
         }
+        prepareHistoryChange()
         pendingPin = nil
         pendingPinRevision += 1
         editingPinID = nil
@@ -169,6 +170,7 @@ extension CADStore {
     /// Right-click on an already-placed laser dot: open the Fine-Tune & Name modal for that dot.
     func beginEditingExistingPin(id: UUID) {
         guard pins.contains(where: { $0.id == id }) else { return }
+        prepareHistoryChange()
         rightClickMode = .pin
         drillPreviewRevision += 1
         editingPinID = id
@@ -272,6 +274,7 @@ extension CADStore {
 
     func deleteEditingPin() {
         guard let id = editingPinID, let idx = pins.firstIndex(where: { $0.id == id }) else { return }
+        prepareHistoryChange()
         let removed = pins.remove(at: idx)
         pinRevision += 1
         editingPinID = nil
@@ -290,6 +293,7 @@ extension CADStore {
         floating: Bool? = nil
     ) {
         guard let idx = pins.firstIndex(where: { $0.id == id }) else { return }
+        if history.current == nil { prepareHistoryChange() }
         pins[idx].x = point.x
         pins[idx].y = point.y
         pins[idx].z = point.z
@@ -386,10 +390,13 @@ extension CADStore {
             state.rotateX = rotate[0]; state.rotateY = rotate[1]; state.rotateZ = rotate[2]
         }
         if let scale, scale > 0 { state.scale = scale }
+        prepareHistoryChange()
+        historyOverlayMeshes[tab.id] = overlayMesh
         overlayMeshSource = overlayMesh
         overlay = state
         overlayRevision += 1
         overlayPrompt = prompt
+        pushHistory("Overlaid \(tab.name)")
         scheduleOverlayContactAnalysis()
         statusText = "Overlaying \(tab.name) in \(state.color). Turn on Move Overlay (hand) to drag it, then Send Placement to AI."
         if ringBell { SoundNotifier.ring() }
@@ -398,13 +405,19 @@ extension CADStore {
 
     func setOverlayColor(_ color: String) {
         guard var state = overlay else { return }
+        prepareHistoryChange()
         state.color = OverlayColor.normalize(color)
         overlay = state
         overlayRevision += 1
+        pushHistory("Changed overlay color")
     }
 
-    func clearOverlay() {
+    func clearOverlay(recordHistory: Bool = true) {
         guard overlay != nil else { moveOverlayMode = false; return }
+        if recordHistory { prepareHistoryChange() }
+        if let previous = overlay, let mesh = overlayMeshSource {
+            historyOverlayMeshes[previous.tabID] = mesh
+        }
         overlay = nil
         overlayMeshSource = nil
         overlayPrompt = nil
@@ -412,6 +425,7 @@ extension CADStore {
         overlayRevision += 1
         overlayContact = nil
         overlayContactKey = nil
+        if recordHistory { pushHistory("Cleared overlay") }
         statusText = "Overlay cleared"
     }
 
@@ -419,8 +433,10 @@ extension CADStore {
         guard var state = overlay else { return }
         change(&state)
         if !(state.scale > 0.001) { state.scale = 0.001 }
+        prepareHistoryChange()
         overlay = state
         overlayRevision += 1
+        pushViewHistory("Moved overlay", coalescing: "overlay-\(state.tabID.uuidString)")
         scheduleOverlayContactAnalysis()
     }
 

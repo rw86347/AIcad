@@ -170,6 +170,40 @@ struct ImportedAssetInfo: Codable, Equatable {
 
 // MARK: - History
 
+struct HistoryViewState: Codable, Equatable {
+    var opacities: [String: Double] = [:]
+    var colors: [String: [Double]] = [:]
+    var transforms: [String: PartTransformOverride] = [:]
+    var hidden: Set<String> = []
+    var overlay: OverlayState? = nil
+    var drawing: Drawing2DDocument? = nil
+}
+
+struct HistoryLinkedCode: Codable, Equatable {
+    var tabID: UUID
+    var before: String
+    var after: String
+}
+
+final class HistoryDeletedTab: Codable, Equatable {
+    var tab: ProjectTab
+    var index: Int
+
+    init(tab: ProjectTab, index: Int) {
+        self.tab = tab
+        self.index = index
+    }
+
+    static func == (lhs: HistoryDeletedTab, rhs: HistoryDeletedTab) -> Bool {
+        lhs.tab == rhs.tab && lhs.index == rhs.index
+    }
+}
+
+struct HistoryTransition: Codable, Equatable {
+    var linked: [HistoryLinkedCode] = []
+    var deletedTab: HistoryDeletedTab? = nil
+}
+
 struct HistoryEntry: Codable, Equatable, Identifiable {
     var id: UUID
     var timestamp: Date
@@ -178,6 +212,8 @@ struct HistoryEntry: Codable, Equatable, Identifiable {
     var pins: [PinPoint]
     var importedAsset: ImportedAssetInfo?
     var messageCount: Int
+    var view: HistoryViewState? = nil
+    var transition: HistoryTransition? = nil
 
     init(
         id: UUID = UUID(),

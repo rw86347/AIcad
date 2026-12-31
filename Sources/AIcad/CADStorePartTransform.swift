@@ -67,8 +67,27 @@ extension CADStore {
         var t = partTransform(for: id)
         change(&t)
         t.scale = min(1000, max(0.001, t.scale))
+        guard t != partTransform(for: id) else { return }
+        prepareHistoryChange()
         partTransforms[id] = t
         partTransformRevision += 1
+        pushViewHistory("Transformed part", coalescing: "transform-\(id)")
+    }
+
+    func updatePartTransformFromDrag(partID: String, updated: PartTransformOverride) {
+        guard partTransform(for: partID) != updated else { return }
+        prepareHistoryChange()
+        partTransforms[partID] = updated
+        partTransformRevision += 1
+        pushViewHistory("Dragged part", coalescing: "drag-\(partID)")
+    }
+
+    func rerenderAndRecordManualEdit() async {
+        let owner = activeTabID
+        let code = project.scadCode
+        await renderCurrent()
+        guard owner == activeTabID, code == project.scadCode else { return }
+        recordManualEditIfNeeded()
     }
 
     /// Slides the selected part. direction: -1 / +1 from an arrow key; axisHint is the arrow's natural axis.
@@ -99,9 +118,11 @@ extension CADStore {
     }
 
     func resetSelectedPartTransform() {
-        guard let id = selectedPartID else { return }
+        guard let id = selectedPartID, partTransforms[id] != nil else { return }
+        prepareHistoryChange()
         partTransforms.removeValue(forKey: id)
         partTransformRevision += 1
+        pushHistory("Reset part transform")
     }
 
     /// SceneKit/OpenSCAD delta matrix for a part's pending transform.
@@ -159,14 +180,15 @@ extension CADStore {
                 statusText = "Could not find this part in the OpenSCAD code"
                 return false
             }
-            pushHistory(actionName)
+            prepareHistoryChange()
             project.scadCode = updated
             project.isDirty = true
             transformPartPins()
-            flushActiveTab()
-            await renderCurrent()
             partTransforms.removeValue(forKey: id)
             partTransformRevision += 1
+            pushHistory("Transformed \(partDisplayName)")
+            flushActiveTab()
+            await renderCurrent()
             statusText = "Applied transform to \(partDisplayName) in the OpenSCAD code (⌘Z to undo)"
             return true
         }
@@ -180,15 +202,25 @@ extension CADStore {
                     statusText = "Could not find this part in tab \"\(tabs[tabIndex].name)\""
                     return false
                 }
-                pushHistory(actionName)
-                tabs[tabIndex].scadCode = updatedTab
-                transformPartPins()
+                let targetID = tabs[tabIndex].id
+                if targetID != activeTabID {
+                    prepareHistoryChange()
+                    transformPartPins()
+                    partTransforms.removeValue(forKey: id)
+                    partTransformRevision += 1
+                    commitLinkedHistory("Transformed \(partDisplayName)", tabID: targetID, before: tabSource, after: updatedTab)
+                } else {
+                    prepareHistoryChange()
+                    project.scadCode = updatedTab
+                    transformPartPins()
+                    partTransforms.removeValue(forKey: id)
+                    partTransformRevision += 1
+                    pushHistory("Transformed \(partDisplayName)")
+                }
                 partsRevision += 1
                 writePartModules()
                 await renderCurrent()
-                partTransforms.removeValue(forKey: id)
-                partTransformRevision += 1
-                statusText = "Applied transform to \(partDisplayName) in tab \"\(tabs[tabIndex].name)\""
+                statusText = "Applied transform to \(partDisplayName)"
                 return true
             }
         }
@@ -234,8 +266,11 @@ extension CADStore {
     }
 
     func setPartHidden(id: String, hidden: Bool) {
+        guard hiddenPartIDs.contains(id) != hidden else { return }
+        prepareHistoryChange()
         if hidden { hiddenPartIDs.insert(id) } else { hiddenPartIDs.remove(id) }
         partOpacityRevision += 1
+        pushHistory(hidden ? "Hid part" : "Showed part")
     }
 
     func togglePartHidden(id: String) {
@@ -243,8 +278,11 @@ extension CADStore {
     }
 
     func showAllParts() {
+        guard !hiddenPartIDs.isEmpty else { return }
+        prepareHistoryChange()
         hiddenPartIDs.removeAll()
         partOpacityRevision += 1
+        pushHistory("Showed all parts")
     }
 
     func partTransformReport() -> [String: Any] {

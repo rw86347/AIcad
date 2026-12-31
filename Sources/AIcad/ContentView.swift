@@ -87,7 +87,7 @@ struct ContentView: View {
                 .disabled(!store.canExport)
 
                 Button {
-                    Task { await store.renderCurrent(); store.recordManualEditIfNeeded() }
+                    Task { await store.rerenderAndRecordManualEdit() }
                 } label: {
                     Label("Re-render", systemImage: "arrow.triangle.2.circlepath")
                 }
@@ -150,10 +150,8 @@ struct ContentView: View {
                 .environmentObject(store)
         }
         .onReceive(NotificationCenter.default.publisher(for: .aicadImport)) { _ in store.importModelPanel() }
-        .onReceive(NotificationCenter.default.publisher(for: .aicadUndo)) { _ in store.undo() }
-        .onReceive(NotificationCenter.default.publisher(for: .aicadRedo)) { _ in store.redo() }
         .onReceive(NotificationCenter.default.publisher(for: .aicadRerender)) { _ in
-            Task { await store.renderCurrent(); store.recordManualEditIfNeeded() }
+            Task { await store.rerenderAndRecordManualEdit() }
         }
     }
 }

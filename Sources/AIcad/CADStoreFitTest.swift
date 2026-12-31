@@ -164,11 +164,12 @@ extension CADStore {
                 if actions.contains(where: { $0.action == "create_tab" }) {
                     await executeTabActions(in: reply.text, appliedCode: false, isCancelled: { self.cancelRequested })
                 } else if let code = reply.scadCode {
+                    prepareHistoryChange()
                     project.scadCode = code.hasSuffix("\n") ? code : code + "\n"
                     project.isDirty = true
                     messages.append(ChatMessage(role: .assistant, text: assistantMessage(for: reply.text, appliedCode: true), appliedCode: true))
-                    await renderCurrent()
                     pushHistory("AI fit-test refinement")
+                    await renderCurrent()
                 } else {
                     messages.append(ChatMessage(role: .assistant, text: assistantMessage(for: reply.text)))
                     return

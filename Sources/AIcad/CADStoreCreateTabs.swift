@@ -29,7 +29,7 @@ extension CADStore {
             return .failed("Could not create a tab: the create_tab action has no name.")
         }
         flushActiveTab()
-        recordManualEditIfNeeded()
+        if history.current != nil || !project.scadCode.isEmpty { prepareHistoryChange() }
         flushActiveTab()
 
         var newCode = action.scad
@@ -50,17 +50,21 @@ extension CADStore {
                     ))
                 }
                 tab.scadCode = code
-                tab.history.push(HistoryEntry(
+                var updatedEntry = HistoryEntry(
                     summary: "AI updated tab \(tab.name)",
                     scadCode: code, pins: tab.pins,
                     importedAsset: tab.importedAsset, messageCount: tab.messages.count
-                ))
+                )
+                updatedEntry.view = tab.id == activeTabID ? currentHistoryView : (tabRuntime[tab.id]?.historyView ?? tab.history.current?.view ?? HistoryViewState(drawing: tab.drawing2D))
+                tab.history.push(updatedEntry)
                 tab.lastStats = nil
                 tabs[i] = tab
                 invalidateTabRender(tab.id)
                 if tab.id == activeTabID {
                     project.scadCode = code
                     history = tab.history
+                    breakHistoryCoalescing()
+                    UndoCommandRouter.shared.noteProjectChange()
                     mesh = nil
                     stats = nil
                     contactSheetPNG = nil
@@ -236,7 +240,7 @@ extension CADStore {
                     effectiveAction.name = target
                     descriptions.append("I kept the \(existing.name) tab unchanged.")
                 }
-                clearOverlay()
+                clearOverlay(recordHistory: false)
                 let result = upsertTab(from: effectiveAction)
                 switch result {
                 case .failed(let error):

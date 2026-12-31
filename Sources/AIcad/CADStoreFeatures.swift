@@ -51,27 +51,140 @@ extension CADStore {
 
     // MARK: - History
 
-    var canUndo: Bool { history.canUndo }
-    var canRedo: Bool { history.canRedo }
+    var hasUnrecordedHistoryChange: Bool {
+        guard let current = history.current else { return false }
+        return !historyMatches(current)
+    }
+
+    var canUndo: Bool { history.canUndo || hasUnrecordedHistoryChange || (pendingPin != nil && isPinModeActive) }
+    var canRedo: Bool { history.canRedo && !hasUnrecordedHistoryChange }
     var historyCount: Int { history.entries.count }
     var historyIndex: Int { history.index }
 
-    func pushHistory(_ summary: String) {
-        let entry = HistoryEntry(
+    var currentHistoryView: HistoryViewState {
+        HistoryViewState(
+            opacities: partOpacities,
+            colors: partCustomColors,
+            transforms: partTransforms.filter { !$0.value.isIdentity },
+            hidden: hiddenPartIDs,
+            overlay: overlay,
+            drawing: activeDrawing2D
+        )
+    }
+
+    func currentHistorySnapshot(_ summary: String) -> HistoryEntry {
+        var entry = HistoryEntry(
             summary: summary,
             scadCode: project.scadCode,
             pins: pins,
             importedAsset: importedAsset,
             messageCount: messages.count
         )
-        if let current = history.current,
-           current.scadCode == entry.scadCode,
-           current.pins == entry.pins,
-           current.importedAsset == entry.importedAsset {
+        entry.view = currentHistoryView
+        return entry
+    }
+
+    func historyMatches(_ entry: HistoryEntry) -> Bool {
+        guard entry.scadCode == project.scadCode,
+              entry.pins == pins,
+              entry.importedAsset == importedAsset else { return false }
+        var expected = entry.view ?? HistoryViewState(drawing: activeDrawing2D)
+        expected.transforms = expected.transforms.filter { !$0.value.isIdentity }
+        return expected == currentHistoryView
+    }
+
+    /// Upgrades entries saved by versions that only recorded code, laser dots, and imports.
+    func upgradeLegacyHistory() {
+        guard history.entries.contains(where: { $0.view == nil }) else { return }
+        var updated = history
+        let legacy = HistoryViewState(drawing: activeDrawing2D)
+        for i in updated.entries.indices where updated.entries[i].view == nil {
+            updated.entries[i].view = legacy
+        }
+        history = updated
+    }
+
+    /// Call before changing the active tab so the first change always has a state to return to.
+    func prepareHistoryChange() {
+        guard !suppressHistory else { return }
+        upgradeLegacyHistory()
+        if history.current == nil {
+            history.reset()
+            history.push(currentHistorySnapshot("Initial state"))
+            breakHistoryCoalescing()
+        } else if hasUnrecordedHistoryChange {
+            history.push(currentHistorySnapshot("Previous edit"))
+            project.isDirty = true
+            breakHistoryCoalescing()
+        }
+    }
+
+    func breakHistoryCoalescing() {
+        historyCoalescingKey = nil
+        historyCoalescingEntryID = nil
+    }
+
+    func pushHistory(_ summary: String) {
+        commitHistory(summary, coalescing: nil, transition: nil)
+    }
+
+    func pushViewHistory(_ summary: String, coalescing key: String? = nil) {
+        commitHistory(summary, coalescing: key, transition: nil)
+    }
+
+    func commitHistory(_ summary: String, coalescing key: String?, transition: HistoryTransition?) {
+        guard !suppressHistory else { return }
+        var entry = currentHistorySnapshot(summary)
+        entry.transition = transition
+        if transition == nil, let current = history.current, historyMatches(current) {
             return
         }
-        history.push(entry)
+        let now = Date()
+        if let key, transition == nil,
+           historyCoalescingKey == key,
+           let current = history.current,
+           historyCoalescingEntryID == current.id,
+           current.transition == nil,
+           history.index > 0,
+           history.index == history.entries.count - 1,
+           historyGestureActive || now.timeIntervalSince(historyCoalescingTime) < 1.0 {
+            entry.id = current.id
+            var updated = history
+            if historyMatches(updated.entries[updated.index - 1]) {
+                // The continuous edit returned to where it started.
+                updated.entries.removeLast()
+                updated.index -= 1
+                breakHistoryCoalescing()
+            } else {
+                updated.entries[updated.index] = entry
+                historyCoalescingTime = now
+            }
+            history = updated
+        } else {
+            history.push(entry)
+            historyCoalescingKey = key
+            historyCoalescingEntryID = key == nil ? nil : entry.id
+            historyCoalescingTime = now
+        }
         project.isDirty = true
+        UndoCommandRouter.shared.noteProjectChange()
+        flushActiveTab()
+    }
+
+    /// Records typing in either OpenSCAD editor immediately; consecutive typing is one undo step.
+    func editSCADCode(_ code: String) {
+        guard code != project.scadCode else { return }
+        prepareHistoryChange()
+        project.scadCode = code
+        project.isDirty = true
+        pushViewHistory("Manual code edit", coalescing: "manual-code")
+    }
+
+    func applyExternalSCAD(_ code: String) {
+        prepareHistoryChange()
+        project.scadCode = code
+        project.isDirty = true
+        pushHistory("External code update")
     }
 
     func recordManualEditIfNeeded() {
@@ -82,27 +195,242 @@ extension CADStore {
     }
 
     func undo() {
-        guard let entry = history.undo() else { return }
-        restore(entry, label: "Undo")
+        if pendingPin != nil && isPinModeActive {
+            discardPendingPin()
+            statusText = "Undo: Removed pending laser dot"
+            return
+        }
+        if hasUnrecordedHistoryChange {
+            upgradeLegacyHistory()
+            history.push(currentHistorySnapshot("Manual edit"))
+            UndoCommandRouter.shared.noteProjectChange()
+        }
+        guard history.canUndo else { return }
+        moveHistory(to: history.index - 1, label: "Undo")
     }
 
     func redo() {
-        guard let entry = history.redo() else { return }
-        restore(entry, label: "Redo")
+        if hasUnrecordedHistoryChange {
+            // A redo must not discard an edit that has not been recorded yet.
+            upgradeLegacyHistory()
+            history.push(currentHistorySnapshot("Manual edit"))
+            project.isDirty = true
+            breakHistoryCoalescing()
+            flushActiveTab()
+            return
+        }
+        guard history.canRedo else { return }
+        moveHistory(to: history.index + 1, label: "Redo")
     }
 
     func jumpToHistory(_ index: Int) {
-        guard let entry = history.jump(to: index) else { return }
-        restore(entry, label: "History")
+        guard history.entries.indices.contains(index), index != history.index else { return }
+        let targetID = history.entries[index].id
+        if hasUnrecordedHistoryChange {
+            // Preserve the live edit before navigating, unless that would remove the requested future entry.
+            if index < history.index {
+                history.push(currentHistorySnapshot("Manual edit"))
+            }
+        }
+        guard let target = history.entries.firstIndex(where: { $0.id == targetID }) else { return }
+        moveHistory(to: target, label: "History")
     }
 
-    private func restore(_ entry: HistoryEntry, label: String) {
+    private func moveHistory(to target: Int, label: String) {
+        guard history.entries.indices.contains(target), target != history.index else { return }
+        upgradeLegacyHistory()
+
+        // Stop an AI run on this tab so a late reply cannot overwrite the restored state.
+        if isSending && (sendingTabID == nil || sendingTabID == activeTabID) {
+            stopAI(appendNote: false)
+        }
+
+        let start = history.index
+        var linkedChanged = false
+        if target < start {
+            for i in stride(from: start, through: target + 1, by: -1) {
+                if let transition = history.entries[i].transition {
+                    linkedChanged = applyHistoryTransition(transition, forward: false, entryIndex: i) || linkedChanged
+                }
+            }
+        } else {
+            for i in (start + 1)...target {
+                if let transition = history.entries[i].transition {
+                    linkedChanged = applyHistoryTransition(transition, forward: true, entryIndex: i) || linkedChanged
+                }
+            }
+        }
+        guard let entry = history.jump(to: target) else { return }
+        restore(entry, label: label, forceRender: linkedChanged)
+    }
+
+    private func applyHistoryTransition(_ transition: HistoryTransition, forward: Bool, entryIndex: Int) -> Bool {
+        var changed = false
+        let linked = forward ? transition.linked : Array(transition.linked.reversed())
+        for change in linked {
+            guard tabs.contains(where: { $0.id == change.tabID }) else { continue }
+            let code = forward ? change.after : change.before
+            setTabCodeForHistory(code, tabID: change.tabID, summary: forward ? "Redo linked part edit" : "Undo linked part edit")
+            changed = true
+        }
+        if let deleted = transition.deletedTab {
+            if forward {
+                if tabs.count > 1, let i = tabs.firstIndex(where: { $0.id == deleted.tab.id }) {
+                    flushActiveTab()
+                    let removed = tabs.remove(at: i)
+                    history.entries[entryIndex].transition = HistoryTransition(
+                        linked: transition.linked,
+                        deletedTab: HistoryDeletedTab(tab: removed, index: i)
+                    )
+                    tabRuntime[removed.id] = nil
+                    if activeTabID == removed.id {
+                        activeTabID = tabs[min(i, tabs.count - 1)].id
+                        loadActiveTab()
+                    }
+                    changed = true
+                }
+            } else if !tabs.contains(where: { $0.id == deleted.tab.id }) {
+                var tab = deleted.tab
+                if tabs.contains(where: { $0.slug == tab.slug }) {
+                    tab.slug = TabSlug.unique(for: tab.slug, taken: Set(tabs.map(\.slug)))
+                }
+                tabs.insert(tab, at: min(max(0, deleted.index), tabs.count))
+                changed = true
+            }
+        }
+        if changed {
+            partsRevision += 1
+            // The active tab record must not be overwritten by stale live state later if we switched tabs.
+            writePartModules()
+        }
+        return changed
+    }
+
+    func setTabCodeForHistory(_ code: String, tabID: UUID, summary: String) {
+        guard let i = tabs.firstIndex(where: { $0.id == tabID }) else { return }
+        if tabID == activeTabID {
+            prepareHistoryChange()
+            project.scadCode = code
+            pushHistory(summary)
+            return
+        }
+        ensureInactiveHistoryBaseline(i)
+        var tab = tabs[i]
+        tab.scadCode = code
+        var entry = HistoryEntry(summary: summary, scadCode: code, pins: tab.pins, importedAsset: tab.importedAsset, messageCount: tab.messages.count)
+        entry.view = tab.history.current?.view ?? HistoryViewState(drawing: tab.drawing2D)
+        entry.view?.drawing = tab.drawing2D
+        if let current = tab.history.current,
+           current.scadCode == code, current.pins == tab.pins, current.importedAsset == tab.importedAsset {
+            tabs[i] = tab
+        } else {
+            tab.history.push(entry)
+            tabs[i] = tab
+        }
+        var rt = tabRuntime[tabID] ?? TabRuntimeState()
+        rt.renderedPartsRevision = -1
+        rt.mesh = nil
+        tabRuntime[tabID] = rt
+    }
+
+    func ensureInactiveHistoryBaseline(_ i: Int) {
+        guard tabs.indices.contains(i) else { return }
+        let tab = tabs[i]
+        if let current = tab.history.current,
+           current.scadCode == tab.scadCode,
+           current.pins == tab.pins,
+           current.importedAsset == tab.importedAsset {
+            return
+        }
+        var entry = HistoryEntry(
+            summary: tab.history.current == nil ? "Initial state" : "Previous edit",
+            scadCode: tab.scadCode,
+            pins: tab.pins,
+            importedAsset: tab.importedAsset,
+            messageCount: tab.messages.count
+        )
+        entry.view = tabRuntime[tab.id]?.historyView ?? tab.history.current?.view ?? HistoryViewState(drawing: tab.drawing2D)
+        tabs[i].history.push(entry)
+    }
+
+    func commitLinkedHistory(_ summary: String, tabID: UUID, before: String, after: String) {
+        setTabCodeForHistory(after, tabID: tabID, summary: summary)
+        if before == after && !hasUnrecordedHistoryChange { return }
+        let transition = HistoryTransition(linked: before == after ? [] : [HistoryLinkedCode(tabID: tabID, before: before, after: after)])
+        commitHistory(summary, coalescing: nil, transition: transition)
+    }
+
+    func recordDeletedTab(_ removed: ProjectTab, index: Int) {
+        prepareHistoryChange()
+        commitHistory(
+            "Closed tab \(removed.name)",
+            coalescing: nil,
+            transition: HistoryTransition(deletedTab: HistoryDeletedTab(tab: removed, index: index))
+        )
+    }
+
+    func applyHistoryView(_ view: HistoryViewState) {
+        partOpacities = view.opacities
+        partCustomColors = view.colors
+        partTransforms = view.transforms
+        hiddenPartIDs = view.hidden
+        partOpacityRevision += 1
+        partTransformRevision += 1
+
+        let previousOverlay = overlay
+        overlay = view.overlay
+        if let ov = view.overlay {
+            if previousOverlay?.tabID != ov.tabID || overlayMeshSource == nil {
+                if let cached = historyOverlayMeshes[ov.tabID] {
+                    overlayMeshSource = cached
+                } else {
+                    overlayMeshSource = nil
+                    let owner = activeTabID
+                    Task { @MainActor [weak self] in
+                        guard let self else { return }
+                        let restored = await self.meshForTab(ov.tabID)
+                        guard activeTabID == owner, self.overlay?.tabID == ov.tabID else { return }
+                        self.overlayMeshSource = restored
+                        self.overlayRevision += 1
+                        self.scheduleOverlayContactAnalysis()
+                    }
+                }
+            }
+        } else if previousOverlay != nil {
+            overlayMeshSource = nil
+            overlayPrompt = nil
+            moveOverlayMode = false
+            overlayContact = nil
+            overlayContactKey = nil
+        }
+        overlayRevision += 1
+
+        if activeDrawing2D != view.drawing {
+            activeDrawing2D = view.drawing
+            activeDrawing2DPNG = nil
+            if let doc = view.drawing {
+                let owner = activeTabID
+                Task { @MainActor [weak self] in
+                    let png = await Task.detached(priority: .userInitiated) { Drawing2DRenderer.renderPNG(doc) }.value
+                    guard let self, self.activeTabID == owner, self.activeDrawing2D == doc else { return }
+                    self.activeDrawing2DPNG = png
+                }
+            }
+        }
+    }
+
+    private func restore(_ entry: HistoryEntry, label: String, forceRender: Bool) {
+        let geometryChanged = forceRender || project.scadCode != entry.scadCode || importedAsset != entry.importedAsset
+        let wasRendering = isRendering
+        let previousOverlay = overlay
+
         project.scadCode = entry.scadCode
         pins = entry.pins
         importedAsset = entry.importedAsset
-        if entry.messageCount >= 0 && entry.messageCount <= messages.count {
-            messages = Array(messages.prefix(entry.messageCount))
+        if let view = entry.view {
+            applyHistoryView(view)
         }
+        // Keep the conversation: undo changes the model, and redo cannot recover deleted chat messages.
         awaitingConfirmation = false
         awaitingPin = false
         pinPlacementMode = false
@@ -110,10 +438,47 @@ extension CADStore {
         pendingPin = nil
         pendingPinRevision += 1
         pinRevision += 1
+        editingPinID = nil
+        showPinFineTuneModal = false
         project.isDirty = true
+        breakHistoryCoalescing()
+        UndoCommandRouter.shared.noteProjectChange()
+
+        // Discard any render that started before this restoration.
+        if geometryChanged || wasRendering {
+            renderGeneration += 1
+            clearCollisionStateForHistory()
+            let owner = activeTabID
+            let expectedGeneration = renderGeneration
+            historyRenderTask = Task { @MainActor [weak self] in
+                guard let self else { return }
+                guard self.activeTabID == owner, self.renderGeneration == expectedGeneration else { return }
+                let restoredCode = self.project.scadCode
+                await self.renderCurrent()
+                if self.renderGeneration == expectedGeneration {
+                    self.isRendering = false
+                    self.endActivity()
+                }
+                if self.activeTabID == owner, self.project.scadCode == restoredCode, self.compileError == nil {
+                    self.statusText = "\(label): \(entry.summary)"
+                }
+            }
+        } else {
+            writePartModules()
+        }
+        if previousOverlay != overlay || overlay != nil {
+            scheduleOverlayContactAnalysis()
+        }
+        flushActiveTab()
         statusText = "\(label): \(entry.summary)"
-        Task { await renderCurrent() }
     }
+
+    private func clearCollisionStateForHistory() {
+        showCollisionOverlay = false
+        collisionOverlayRevision += 1
+        contactSheetPNG = nil
+    }
+
 
     /// Undo the last AI edit and invite the user to say what to change.
     func undoAndAdjust() {
@@ -241,6 +606,7 @@ extension CADStore {
             rawMaxZ: Double(b.maxZ),
             triangleCount: measured.triangleCount
         )
+        prepareHistoryChange()
         importedAsset = info
         project.scadCode = info.starterSCAD()
         project.isDirty = true
@@ -250,10 +616,10 @@ extension CADStore {
             role: .assistant,
             text: "Imported \(source.lastPathComponent) (\(info.dimensionsText), \(info.triangleCount) triangles). It is centered on X/Y and rests on Z = 0. Normalized bounds: \(info.normalizedBoundsText). Tell me what to add or subtract."
         ))
+        pushHistory("Imported \(source.lastPathComponent)")
         isRendering = false
         await renderCurrent()
         await makeContactSheet()
-        pushHistory("Imported \(source.lastPathComponent)")
         statusText = "Imported \(source.lastPathComponent) — \(info.dimensionsText)"
         return info
     }
@@ -387,6 +753,7 @@ extension CADStore {
 
     func clearPins() {
         guard !pins.isEmpty else { return }
+        prepareHistoryChange()
         pins = []
         pinRevision += 1
         pushHistory("Cleared laser dots")
@@ -398,6 +765,7 @@ extension CADStore {
         let chosen = LaserColor.normalize(color ?? ((awaitingPin || pinPlacementMode) ? laserColor : "red"))
         let name = (label?.isEmpty == false ? label! : pendingPinLabel) ?? "\(LaserColor.title(chosen)) \(pins.count + 1)"
         let pin = PinPoint(label: name, x: x, y: y, z: z, normalX: normalX, normalY: normalY, normalZ: normalZ, color: chosen, floating: floating, partID: partID, partName: partName)
+        prepareHistoryChange()
         pins.append(pin)
         pinRevision += 1
         let shouldSend = sendToGrok || awaitingPin

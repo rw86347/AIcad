@@ -163,7 +163,8 @@ struct OpenSCADCodeSheet: View {
                     .font(.caption)
                     .foregroundStyle(.secondary)
             }
-            TextEditor(text: $store.project.scadCode)
+            TextEditor(text: Binding(get: { store.project.scadCode }, set: { store.editSCADCode($0) }))
+                .background(UndoEditorMarker(kind: .code))
                 .font(.system(.body, design: .monospaced))
                 .scrollContentBackground(.hidden)
                 .padding(6)
@@ -186,7 +187,7 @@ struct OpenSCADCodeSheet: View {
                 }
                 Spacer()
                 Button("Apply & Re-render") {
-                    Task { await store.renderCurrent(); store.recordManualEditIfNeeded() }
+                    Task { await store.rerenderAndRecordManualEdit() }
                 }
                 .disabled(store.isRendering)
                 Button("Done") {

@@ -17,6 +17,8 @@ enum PartAxis: String, CaseIterable {
     var title: String { self == .free ? "Free" : rawValue.uppercased() }
 }
 
+extension PartTransformOverride: Codable {}
+
 /// Pending live GPU transform for one part, relative to the currently rendered mesh.
 /// Rotation and scale pivot around the part's own bounding-box center.
 struct PartTransformOverride: Equatable {

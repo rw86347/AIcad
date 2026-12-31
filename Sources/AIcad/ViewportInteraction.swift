@@ -78,6 +78,8 @@ extension AIcadSCNView {
     }
 
     func beginOverlayDrag(at point: NSPoint, event: NSEvent, store: CADStore) {
+        store.breakHistoryCoalescing()
+        store.historyGestureActive = true
         overlayDragLast = point
         overlayDragVertical = event.modifierFlags.contains(.option) || event.modifierFlags.contains(.shift)
             || (store.overlay?.usesZForVerticalMovement ?? false)
@@ -401,6 +403,8 @@ extension AIcadSCNView {
     // MARK: Grab-to-Rotate / Slide / Resize Selected Part
 
     func beginPartGrab(partID: String, at point: NSPoint, store: CADStore) {
+        store.breakHistoryCoalescing()
+        store.historyGestureActive = true
         grabbedPartID = partID
         partGrabStartPoint = point
         partGrabStartTransform = store.partTransform(for: partID)
@@ -448,11 +452,12 @@ extension AIcadSCNView {
             screenDeltaY: dy,
             worldDelta: worldDelta
         )
-        store.partTransforms[partID] = updated
-        store.partTransformRevision += 1
+        store.updatePartTransformFromDrag(partID: partID, updated: updated)
     }
 
     func endPartGrab() {
+        store?.historyGestureActive = false
+        store?.breakHistoryCoalescing()
         grabbedPartID = nil
         partGrabMoved = false
     }

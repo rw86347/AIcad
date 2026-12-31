@@ -18,6 +18,8 @@ struct TabRuntimeState {
     var renderedPartsRevision = -1
     var compileError: String?
     var drawing2DPNG: Data?
+    var historyView: HistoryViewState?
+    var historyOverlayMesh: STLMesh?
 }
 
 extension CADStore {
@@ -65,6 +67,8 @@ extension CADStore {
         runtime.laserColor = laserColor
         runtime.compileError = compileError
         runtime.drawing2DPNG = activeDrawing2DPNG
+        runtime.historyView = currentHistoryView
+        runtime.historyOverlayMesh = overlayMeshSource
         tabRuntime[activeTabID] = runtime
     }
 
@@ -105,6 +109,19 @@ extension CADStore {
         laserColor = runtime.laserColor
         compileError = runtime.compileError
         chatError = nil
+        if let view = runtime.historyView ?? tab.history.current?.view {
+            if let mesh = runtime.historyOverlayMesh, let ov = view.overlay {
+                historyOverlayMeshes[ov.tabID] = mesh
+            }
+            applyHistoryView(view)
+        } else {
+            overlay = nil
+            overlayMeshSource = nil
+            overlayPrompt = nil
+            moveOverlayMode = false
+            overlayRevision += 1
+        }
+        breakHistoryCoalescing()
         pinRevision += 1
         geometryRevision += 1
         cameraResetToken += 1
@@ -124,27 +141,19 @@ extension CADStore {
     func applyAICode(_ code: String, summary: String, to tabID: UUID) async {
         let normalized = code.hasSuffix("\n") ? code : code + "\n"
         if activeTabID == tabID {
-            recordManualEditIfNeeded()
+            prepareHistoryChange()
             project.scadCode = normalized
-            clearOverlay()
+            clearOverlay(recordHistory: false)
             project.isDirty = true
-            await renderCurrent()
+            // Record before rendering so undo is available immediately and remains on the originating tab.
             pushHistory(summary)
+            await renderCurrent()
         } else if let i = tabs.firstIndex(where: { $0.id == tabID }) {
-            tabs[i].scadCode = normalized
-            tabs[i].history.push(HistoryEntry(
-                summary: summary,
-                scadCode: normalized,
-                pins: tabs[i].pins,
-                importedAsset: tabs[i].importedAsset,
-                messageCount: tabs[i].messages.count
-            ))
-            var rt = tabRuntime[tabID] ?? TabRuntimeState()
-            rt.renderedPartsRevision = -1
-            rt.mesh = nil
-            tabRuntime[tabID] = rt
+            ensureInactiveHistoryBaseline(i)
+            setTabCodeForHistory(normalized, tabID: tabID, summary: summary)
             partsRevision += 1
             project.isDirty = true
+            UndoCommandRouter.shared.noteProjectChange()
             writePartModules()
         }
     }
@@ -193,6 +202,8 @@ extension CADStore {
         let requested = name?.trimmingCharacters(in: .whitespacesAndNewlines)
         let tabName = (requested?.isEmpty == false) ? requested! : "Object \(count)"
         let slug = TabSlug.unique(for: tabName, taken: Set(tabs.map(\.slug)))
+        if hasUnrecordedHistoryChange { pushHistory("Manual edit") }
+        flushActiveTab()
         let tab = ProjectTab(name: tabName, slug: slug)
         tabs.append(tab)
         partsRevision += 1
@@ -213,6 +224,7 @@ extension CADStore {
             if !activeTabCacheIsFresh() { await renderCurrent() }
             return true
         }
+        if hasUnrecordedHistoryChange { pushHistory("Manual edit") }
         flushActiveTab()
         renderGeneration += 1
         activeTabID = id
@@ -277,6 +289,13 @@ extension CADStore {
             for h in tabs[i].history.entries.indices {
                 tabs[i].history.entries[h].scadCode = tabs[i].history.entries[h].scadCode
                     .replacingOccurrences(of: "parts/\(old).scad", with: "parts/\(new).scad")
+                if var transition = tabs[i].history.entries[h].transition {
+                    for l in transition.linked.indices {
+                        transition.linked[l].before = transition.linked[l].before.replacingOccurrences(of: "parts/\(old).scad", with: "parts/\(new).scad")
+                        transition.linked[l].after = transition.linked[l].after.replacingOccurrences(of: "parts/\(old).scad", with: "parts/\(new).scad")
+                    }
+                    tabs[i].history.entries[h].transition = transition
+                }
             }
         }
         if let i = activeTabIndex {
@@ -310,6 +329,10 @@ extension CADStore {
     func deleteTab(id: UUID) async -> Bool {
         guard tabs.count > 1, let index = tabs.firstIndex(where: { $0.id == id }) else { return false }
         flushActiveTab()
+        if activeTabID == id, hasUnrecordedHistoryChange {
+            pushHistory("Manual edit")
+            flushActiveTab()
+        }
         let removed = tabs.remove(at: index)
         tabRuntime[id] = nil
         partsRevision += 1
@@ -319,8 +342,10 @@ extension CADStore {
             activeTabID = next.id
             loadActiveTab()
             writePartModules()
+            recordDeletedTab(removed, index: index)
             await renderCurrent()
         } else {
+            recordDeletedTab(removed, index: index)
             writePartModules()
         }
         statusText = "Deleted tab \(removed.name)"

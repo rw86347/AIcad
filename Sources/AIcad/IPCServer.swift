@@ -821,9 +821,13 @@ enum IPCRouter {
     }
 
     private static func stepHistory(undo: Bool) async -> IPCResponse {
-        await MainActor.run {
-            if undo { store()?.undo() } else { store()?.redo() }
+        let task: Task<Void, Never>? = await MainActor.run {
+            guard let store = store() else { return nil }
+            store.historyRenderTask = nil
+            if undo { store.undo() } else { store.redo() }
+            return store.historyRenderTask
         }
+        await task?.value
         await waitUntilIdle()
         return await MainActor.run {
             guard let store = store() else { return .error("AIcad store is not ready", status: 500) }
@@ -835,7 +839,13 @@ enum IPCRouter {
         guard let body = jsonBody(request), let index = number(body["index"]) else {
             return .error("Body must be JSON with an \"index\" number", status: 400)
         }
-        await MainActor.run { store()?.jumpToHistory(Int(index)) }
+        let task: Task<Void, Never>? = await MainActor.run {
+            guard let store = store() else { return nil }
+            store.historyRenderTask = nil
+            store.jumpToHistory(Int(index))
+            return store.historyRenderTask
+        }
+        await task?.value
         await waitUntilIdle()
         return await MainActor.run {
             guard let store = store() else { return .error("AIcad store is not ready", status: 500) }
@@ -1491,8 +1501,7 @@ enum IPCRouter {
         }
         await MainActor.run {
             guard let store = store() else { return }
-            store.project.scadCode = code
-            store.project.isDirty = true
+            store.applyExternalSCAD(code)
         }
         await CADStore.shared_render()
         return await MainActor.run {
