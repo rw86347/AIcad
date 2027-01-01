@@ -96,12 +96,18 @@ extension CADStore {
             result = .created(tab.id)
         }
 
-        do {
-            try PartModules.writeAll(tabs, in: projectDirectory)
-        } catch {
-            let message = "Could not write parts/: \(error.localizedDescription)"
-            statusText = message
-            return .failed(message)
+        let snapshot = tabs
+        let directory = projectDirectory
+        let session = projectSession
+        let operation = BackgroundWork.submit { try PartModules.writeAll(snapshot, in: directory) }
+        Task { @MainActor [weak self] in
+            do { try await operation.value() }
+            catch {
+                guard let self, self.projectSession == session else { return }
+                let message = "Could not write parts/: \(error.localizedDescription)"
+                self.statusText = message
+                self.chatError = message
+            }
         }
         return result
     }

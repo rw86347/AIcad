@@ -290,9 +290,15 @@ enum AssemblyParts {
     /// Compiles each discovered part separately and tags the combined mesh. Call off the main actor.
     static func annotate(source: String, mesh: inout STLMesh, binary: String?, assetsDirectory: URL?) async {
         let partsDirectory = assetsDirectory?.deletingLastPathComponent().appendingPathComponent("parts", isDirectory: true)
-        let parts = discover(source: source, partsDirectory: partsDirectory)
+        let discovered = try? await BackgroundWork.run { () -> ([AssemblyPartDescriptor], [String]) in
+            let found = discover(source: source, partsDirectory: partsDirectory)
+            guard found.count >= 2 else { return (found, []) }
+            return (found, headerStatements(source: source, partsDirectory: partsDirectory))
+        }
+        guard let discovered else { return }
+        let parts = discovered.0
         guard parts.count >= 2 else { return }
-        let header = headerStatements(source: source, partsDirectory: partsDirectory)
+        let header = discovered.1
         var meshes: [STLMesh] = []
         var kept: [AssemblyPartDescriptor] = []
         for part in parts {

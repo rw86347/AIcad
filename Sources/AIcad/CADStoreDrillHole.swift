@@ -161,7 +161,13 @@ extension CADStore {
         let partsDir = projectDirectory.appendingPathComponent("parts", isDirectory: true)
         let source = project.scadCode
         let local = PartTransformCode.partSpans(source: source).spans
-        let external = PartTransformCode.externalModuleFile(source: source, partsDirectory: partsDir)
+        let lookupTab = activeTabID
+        let lookupSession = projectSession
+        let external = await externalModuleInBackground(source: source, partsDirectory: partsDir)
+        guard project.scadCode == source, activeTabID == lookupTab, projectSession == lookupSession else {
+            statusText = "The model changed before the hole could be drilled"
+            return false
+        }
         var updated: String? = nil
         var targetExternalTab: Int? = nil
         if let partIndex, external != nil, !(partIndex < local.count && local.count >= 2) {

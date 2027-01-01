@@ -175,7 +175,14 @@ extension CADStore {
         // Case 1: the parts live in the active tab's own source.
         let source = project.scadCode
         let local = PartTransformCode.partSpans(source: source).spans
-        if (index == nil) || (index! < local.count && local.count >= 2) || (index != nil && PartTransformCode.externalModuleFile(source: source, partsDirectory: partsDir) == nil && index! < local.count) {
+        let lookupTab = activeTabID
+        let lookupSession = projectSession
+        let externalModule = index == nil ? nil : await externalModuleInBackground(source: source, partsDirectory: partsDir)
+        guard project.scadCode == source, activeTabID == lookupTab, projectSession == lookupSession else {
+            statusText = "The model changed before the transform could be applied"
+            return false
+        }
+        if (index == nil) || (index! < local.count && local.count >= 2) || (index != nil && externalModule == nil && index! < local.count) {
             guard let updated = PartTransformCode.applying(delta: delta, toPartAt: index, key: key, source: source) else {
                 statusText = "Could not find this part in the OpenSCAD code"
                 return false
@@ -194,7 +201,7 @@ extension CADStore {
         }
 
         // Case 2: the active tab only calls a module from parts/<slug>.scad that belongs to another tab.
-        if let ext = PartTransformCode.externalModuleFile(source: source, partsDirectory: partsDir) {
+        if let ext = externalModule {
             let slug = (ext.url.lastPathComponent as NSString).deletingPathExtension
             if let tabIndex = tabs.firstIndex(where: { $0.slug == slug }), let index {
                 let tabSource = tabs[tabIndex].scadCode

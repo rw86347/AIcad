@@ -168,13 +168,23 @@ extension CADStore {
     }
 
     /// Writes parts/<slug>.scad for every tab into the working project directory.
-    func writePartModules() {
+    @discardableResult
+    func writePartModules() -> BackgroundWork.Operation<Void> {
         flushActiveTab()
-        do {
-            try PartModules.writeAll(tabs, in: projectDirectory)
-        } catch {
-            statusText = "Could not write parts/: \(error.localizedDescription)"
+        let snapshot = tabs
+        let directory = projectDirectory
+        let session = projectSession
+        let operation = BackgroundWork.submit {
+            try PartModules.writeAll(snapshot, in: directory)
         }
+        Task { @MainActor [weak self] in
+            do { try await operation.value() }
+            catch {
+                guard let self, self.projectSession == session else { return }
+                self.statusText = "Could not write parts/: \(error.localizedDescription)"
+            }
+        }
+        return operation
     }
 
     /// True when the active tab's cached mesh is still valid.
@@ -431,20 +441,134 @@ extension CADStore {
 }
 
 extension CADStore {
-    /// Renders every tab in the background so dimensions and meshes are cached, then restores the active tab's view.
+    /// Renders the active tab first, displays it immediately, then caches the remaining tabs in the background.
     func renderAllTabs() async {
         flushActiveTab()
         let original = activeTabID
-        let binary = settings.resolvedOpenSCADPath
+        let configuredBinary = settings.openSCADPath
         let assets = assetsDirectory
-        try? PartModules.writeAll(tabs, in: projectDirectory)
-        for tab in tabs {
-            let code = tab.scadCode
-            guard !code.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty else { continue }
-            var runtime = tabRuntime[tab.id] ?? TabRuntimeState()
-            if let result = try? await OpenSCADEngine.compile(scad: code, binary: binary, assetsDirectory: assets) {
-                runtime.mesh = result.mesh
-                runtime.stats = RenderStats(
+        let directory = projectDirectory
+        let session = projectSession
+        let token = UUID()
+
+        // A newer batch supersedes an older batch without stopping the UI.
+        batchCancelTask?.cancel()
+        projectBatchToken = token
+        projectBatchCancelled = false
+        isRenderingProjectTabs = true
+        setBackgroundProgress("Preparing project files…")
+
+        let work = Task { @MainActor [weak self] () -> Void in
+            guard let self else { return }
+            await self.performRenderAllTabs(original: original, configuredBinary: configuredBinary,
+                                            assets: assets, directory: directory, session: session, token: token)
+        }
+        batchCancelTask = work
+        await withTaskCancellationHandler {
+            await work.value
+        } onCancel: {
+            work.cancel()
+        }
+    }
+
+    private func performRenderAllTabs(original: UUID, configuredBinary: String, assets: URL,
+                                      directory: URL, session: UUID, token: UUID) async {
+        func isCurrent() -> Bool {
+            projectSession == session && projectBatchToken == token
+        }
+        defer {
+            if isCurrent() {
+                isRenderingProjectTabs = false
+                batchCancelTask = nil
+                backgroundProgress = ""
+                finishBackgroundProgress()
+            }
+        }
+
+        let snapshot = tabs
+        do {
+            try await BackgroundWork.submit {
+                try PartModules.writeAll(snapshot, in: directory)
+            }.value()
+        } catch {
+            if isCurrent() {
+                chatError = "Could not write parts/: \(error.localizedDescription)"
+            }
+        }
+        guard isCurrent() else { return }
+
+        let binary = try? await BackgroundWork.run {
+            OpenSCADEngine.resolveBinary(configured: configuredBinary)
+        }
+        guard isCurrent() else { return }
+
+        var remaining = tabs
+            .filter { !$0.scadCode.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty }
+            .map(\.id)
+        let total = remaining.count
+        var completed = 0
+        var failures = 0
+
+        while !remaining.isEmpty {
+            guard isCurrent() else { return }
+            if Task.isCancelled || projectBatchCancelled { break }
+
+            // Prioritize the active tab, including when the user switches to a tab that has not rendered yet.
+            let next = remaining.firstIndex(where: { $0 == activeTabID })
+                ?? (completed == 0 ? remaining.firstIndex(where: { $0 == original }) : nil)
+                ?? 0
+            let id = remaining.remove(at: next)
+            guard let tab = tabs.first(where: { $0.id == id }) else {
+                completed += 1
+                continue
+            }
+            let code = id == activeTabID ? project.scadCode : tab.scadCode
+            guard !code.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty else {
+                completed += 1
+                continue
+            }
+            let revision = partsRevision
+            let generation = renderGeneration
+            let label = "Rendering tab \(completed + 1)/\(total): \(tab.name)"
+            setBackgroundProgress(label + "…")
+
+            var compiled: OpenSCADCompileResult?
+            var failure: Error?
+            do {
+                compiled = try await RenderProgress.$handler.withValue({ [weak self] stage in
+                    await MainActor.run {
+                        guard let self, self.projectSession == session, self.projectBatchToken == token,
+                              !self.projectBatchCancelled else { return }
+                        if self.isSending || self.isRendering {
+                            self.backgroundProgress = label + " · " + stage
+                        } else {
+                            self.setBackgroundProgress(label + " · " + stage)
+                        }
+                    }
+                }, operation: {
+                    try await OpenSCADEngine.compile(scad: code, binary: binary ?? nil, assetsDirectory: assets)
+                })
+            } catch {
+                failure = error
+            }
+
+            guard isCurrent() else { return }
+            if Task.isCancelled || projectBatchCancelled { break }
+            completed += 1
+
+            // Preserve edits or a more recent individual render completed while this tab was compiling.
+            guard let i = tabs.firstIndex(where: { $0.id == id }) else { continue }
+            let liveCode = id == activeTabID ? project.scadCode : tabs[i].scadCode
+            guard liveCode == code else { continue }
+            if id == activeTabID && generation != renderGeneration &&
+                (isRendering || tabRuntime[id]?.renderedPartsRevision == partsRevision) && tabRuntime[id]?.mesh != nil {
+                continue
+            }
+
+            if id == activeTabID { flushActiveTab() }
+            var runtime = tabRuntime[id] ?? TabRuntimeState()
+            if let result = compiled {
+                let st = RenderStats(
                     sizeX: Double(result.mesh.bounds.sizeX),
                     sizeY: Double(result.mesh.bounds.sizeY),
                     sizeZ: Double(result.mesh.bounds.sizeZ),
@@ -454,15 +578,35 @@ extension CADStore {
                     minX: Double(result.mesh.bounds.minX), minY: Double(result.mesh.bounds.minY), minZ: Double(result.mesh.bounds.minZ),
                     maxX: Double(result.mesh.bounds.maxX), maxY: Double(result.mesh.bounds.maxY), maxZ: Double(result.mesh.bounds.maxZ)
                 )
+                runtime.mesh = result.mesh
+                runtime.stats = st
                 runtime.compileError = nil
-                runtime.renderedPartsRevision = partsRevision
-                if let i = tabs.firstIndex(where: { $0.id == tab.id }), let st = runtime.stats {
-                    tabs[i].lastStats = RenderStatsSnapshot(st)
+                runtime.renderedPartsRevision = revision
+                tabs[i].lastStats = RenderStatsSnapshot(st)
+                tabRuntime[id] = runtime
+
+                if id == activeTabID {
+                    mesh = result.mesh
+                    stats = st
+                    compileError = nil
+                    lastLog = result.log
+                    geometryRevision += 1
+                    cameraResetToken += 1
                 }
+            } else if failure != nil {
+                failures += 1
             }
-            tabRuntime[tab.id] = runtime
         }
-        activeTabID = original
-        loadActiveTab()
+
+        guard isCurrent() else { return }
+        if Task.isCancelled || projectBatchCancelled {
+            if !isSending { statusText = "Rendering cancelled (\(completed)/\(total) tabs)" }
+        } else if !isSending && !isRendering {
+            if failures > 0 {
+                statusText = "Rendered \(completed - failures)/\(total) tabs; \(failures) could not be rendered"
+            } else {
+                statusText = "Rendered \(completed) tab\(completed == 1 ? "" : "s")"
+            }
+        }
     }
 }

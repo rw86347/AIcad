@@ -371,7 +371,9 @@ enum IPCRouter {
             "ok": true,
             "app": "AIcad",
             "status": store.statusText,
-            "busy": store.isSending || store.isRendering,
+            "busy": store.isSending || store.isRendering || store.isOpeningProject || store.isRenderingProjectTabs || store.pendingSaveCount > 0,
+            "renderingProjectTabs": store.isRenderingProjectTabs,
+            "backgroundProgress": store.backgroundProgress,
             "askingGrok": store.isSending,
             "openSCADCodeShown": store.showOpenSCADCode,
             "openSCADCodeInMainWindow": AIcadUILayout.showsOpenSCADCodeInMainWindow,
@@ -1541,9 +1543,14 @@ enum IPCRouter {
         guard let body = jsonBody(request), let path = body["path"] as? String, !path.isEmpty else {
             return .error("Body must be JSON with a \"path\" string", status: 400)
         }
+        let saving: (Task<Void, Never>?, Bool) = await MainActor.run {
+            guard let store = store() else { return (nil, false) }
+            return (store.save(to: URL(fileURLWithPath: path)), true)
+        }
+        guard saving.1 else { return .error("AIcad store is not ready", status: 500) }
+        await saving.0?.value
         return await MainActor.run {
             guard let store = store() else { return .error("AIcad store is not ready", status: 500) }
-            store.save(to: URL(fileURLWithPath: path))
             var obj = statusObject(store)
             obj["sidecar"] = AIcadSessionContext.sidecarURL(for: URL(fileURLWithPath: path)).path
             return .json(obj)
@@ -1554,10 +1561,14 @@ enum IPCRouter {
         guard let body = jsonBody(request), let path = body["path"] as? String, !path.isEmpty else {
             return .error("Body must be JSON with a \"path\" string", status: 400)
         }
-        await MainActor.run { store()?.openFile(at: URL(fileURLWithPath: path)) }
+        let opening = await MainActor.run { store()?.openFile(at: URL(fileURLWithPath: path)) }
+        await opening?.value
         try? await Task.sleep(nanoseconds: 500_000_000)
         for _ in 0..<120 {
-            let busy = await MainActor.run { store()?.isRendering ?? false }
+            let busy = await MainActor.run {
+                guard let current = store() else { return false }
+                return current.isRendering || current.isOpeningProject || current.isRenderingProjectTabs
+            }
             if !busy { break }
             try? await Task.sleep(nanoseconds: 500_000_000)
         }

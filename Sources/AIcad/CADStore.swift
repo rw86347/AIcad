@@ -144,7 +144,7 @@ final class CADStore: ObservableObject {
     var cancelRequested = false
     @Published var isCoordinatingWithGrokBot = false
 
-    var isBusy: Bool { isSending || isRendering || isRunningFitTest || isRunningHoleVerification || isRunningFeatureReconstruct }
+    var isBusy: Bool { isSending || isRendering || isOpeningProject || isRenderingProjectTabs || pendingSaveCount > 0 || isRunningFitTest || isRunningHoleVerification || isRunningFeatureReconstruct }
 
     let settings = AppSettings.shared
 
@@ -158,6 +158,18 @@ final class CADStore: ObservableObject {
     }
 
     var renderGeneration = 0
+    @Published var isOpeningProject = false
+    @Published var isRenderingProjectTabs = false
+    @Published var pendingSaveCount = 0
+    @Published var backgroundProgress = ""
+    var projectBatchCancelled = false
+    var batchCancelTask: Task<Void, Never>?
+    var projectSession = UUID()
+    var projectLoadTask: Task<Void, Never>?
+    var projectLoadToken = UUID()
+    var projectRenderTask: Task<Void, Never>?
+    var projectBatchToken = UUID()
+    var saveTokens: [UUID] = []
 
     var windowTitle: String {
         let dirty = project.isDirty ? " — Edited" : ""
@@ -169,6 +181,7 @@ final class CADStore: ObservableObject {
     }
 
     func newProject() {
+        invalidateProjectOperations()
         resetTabs()
         resetPartOpacityForTabChange()
         historyOverlayMeshes = [:]
@@ -222,15 +235,59 @@ final class CADStore: ObservableObject {
 
     /// Opens a .scad file, or a .aicad.json sidecar (which opens its matching .scad).
     /// Restores the saved chat history from <stem>.aicad.json when it exists.
-    func openFile(at selected: URL) {
-        var url = selected
-        var sidecarHint: URL?
-        if selected.lastPathComponent.lowercased().hasSuffix(".aicad.json") {
-            sidecarHint = selected
-            url = AIcadSessionContext.scadURL(forSidecar: selected)
+    @discardableResult
+    func openFile(at selected: URL) -> Task<Void, Never> {
+        let (url, _) = LoadedProject.locations(for: selected)
+        let token = UUID()
+        projectLoadToken = token
+        isOpeningProject = true
+        setBackgroundProgress("Preparing project files… Loading \(url.lastPathComponent)")
+        let reading = BackgroundWork.submit { try LoadedProject.read(selected) }
+        let task = Task { @MainActor [weak self] in
+            let result: Result<LoadedProject, Error>
+            do { result = .success(try await reading.value()) }
+            catch { result = .failure(error) }
+            guard let self, self.projectLoadToken == token, self.isOpeningProject else { return }
+            switch result {
+            case .success(let loaded):
+                self.applyLoadedProject(loaded)
+            case .failure(let error):
+                self.isOpeningProject = false
+                self.finishBackgroundProgress()
+                self.chatError = "Could not open \(url.lastPathComponent): \(error.localizedDescription)"
+                self.statusText = "Could not open \(url.lastPathComponent)"
+            }
         }
-        do {
-            let text = try String(contentsOf: url, encoding: .utf8)
+        projectLoadTask = task
+        return task
+    }
+
+    func invalidateProjectOperations() {
+        projectSession = UUID()
+        projectLoadToken = UUID()
+        projectBatchToken = UUID()
+        projectLoadTask?.cancel()
+        projectLoadTask = nil
+        projectRenderTask?.cancel()
+        projectRenderTask = nil
+        batchCancelTask?.cancel()
+        batchCancelTask = nil
+        projectBatchCancelled = false
+        isOpeningProject = false
+        isRenderingProjectTabs = false
+        renderGeneration += 1
+        isRendering = false
+        backgroundProgress = ""
+        if !isSending {
+            activeStage = ""
+            activityStartDate = nil
+        }
+    }
+
+    private func applyLoadedProject(_ loaded: LoadedProject) {
+        invalidateProjectOperations()
+        let url = loaded.url
+        let text = loaded.text
             project.fileURL = url
             project.name = url.deletingPathExtension().lastPathComponent
             project.isDirty = false
@@ -240,11 +297,11 @@ final class CADStore: ObservableObject {
             tabRuntime = [:]
             partsRevision += 1
 
-            let sidecar = sidecarHint ?? AIcadSessionContext.sidecarURL(for: url)
+            let sidecar = loaded.sidecar
             var restoredTabs = false
-            if FileManager.default.fileExists(atPath: sidecar.path) {
+            if let loadedContext = loaded.context {
                 do {
-                    let context = try AIcadSessionContext.read(from: sidecar)
+                    let context = try loadedContext.get()
                     var loaded = context.tabs
                     // A sidecar written before tabs existed has no code inside the tab; use the .scad file.
                     if loaded.count == 1, loaded[0].scadCode.isEmpty {
@@ -293,16 +350,17 @@ final class CADStore: ObservableObject {
                 lastUserRequest = lastUser.text
             }
             pinRevision += 1
-            writePartModules()
             recordRecentProject(url)
-            Task {
-                // Render every tab once so each tab has dimensions for cross-tab prompts and an instant cached mesh.
-                await renderAllTabs()
-                if importedAsset != nil { await makeContactSheet() }
+            isOpeningProject = false
+            let session = projectSession
+            isRenderingProjectTabs = true
+            setBackgroundProgress("Preparing project files…")
+            projectRenderTask = Task { @MainActor [weak self] in
+                guard let self, self.projectSession == session else { return }
+                await self.renderAllTabs()
+                guard self.projectSession == session, !Task.isCancelled else { return }
+                if self.importedAsset != nil { await self.makeContactSheet() }
             }
-        } catch {
-            chatError = "Could not open \(url.lastPathComponent): \(error.localizedDescription)"
-        }
     }
 
     func saveSCADFile(forcePanel: Bool = false) {
@@ -320,42 +378,89 @@ final class CADStore: ObservableObject {
         writeSCAD(to: url)
     }
 
-    private func writeSCAD(to url: URL) {
+    @discardableResult
+    private func writeSCAD(to url: URL) -> Task<Void, Never> {
         if hasUnrecordedHistoryChange { pushHistory("Manual code edit") }
         breakHistoryCoalescing()
         let previousAssets = assetsDirectory
-        do {
-            try project.scadCode.write(to: url, atomically: true, encoding: .utf8)
-            project.fileURL = url
-            project.name = url.deletingPathExtension().lastPathComponent
-            project.isDirty = false
-            statusText = "Saved \(url.lastPathComponent)"
-        } catch {
-            chatError = "Could not save: \(error.localizedDescription)"
-            return
-        }
-        copyAssets(from: previousAssets, beside: url)
+        let previousFileURL = project.fileURL
+        let previousName = project.name
+        let code = project.scadCode
+        project.fileURL = url
+        project.name = url.deletingPathExtension().lastPathComponent
+        project.isDirty = false
         flushActiveTab()
-        var succeeded = true
-        do {
-            try PartModules.writeAll(tabs, in: url.deletingLastPathComponent())
-        } catch {
-            succeeded = false
-            chatError = "Saved \(url.lastPathComponent), but could not write parts/: \(error.localizedDescription)"
-        }
+        let snapshot = tabs
         let sidecar = AIcadSessionContext.sidecarURL(for: url)
-        do {
-            try sessionContext(scadFileName: url.lastPathComponent).write(to: sidecar)
-            statusText = "Saved \(url.lastPathComponent) and context \(sidecar.lastPathComponent)"
-        } catch {
-            succeeded = false
-            chatError = "Saved \(url.lastPathComponent), but could not save context: \(error.localizedDescription)"
+        let context = sessionContext(scadFileName: url.lastPathComponent)
+        let session = projectSession
+        let token = UUID()
+        saveTokens.append(token)
+        pendingSaveCount += 1
+        if !isRendering && !isRenderingProjectTabs && !isOpeningProject {
+            setBackgroundProgress("Saving \(url.lastPathComponent)…")
         }
-        if succeeded { recordRecentProject(url) }
+
+        struct SaveResult {
+            var primaryError: Error?
+            var partsError: Error?
+            var contextError: Error?
+            var succeeded: Bool { primaryError == nil && partsError == nil && contextError == nil }
+        }
+        let operation = BackgroundWork.submit { () -> SaveResult in
+            var result = SaveResult()
+            do {
+                try code.write(to: url, atomically: true, encoding: .utf8)
+            } catch {
+                result.primaryError = error
+                return result
+            }
+            CADStore.copySavedAssets(from: previousAssets, beside: url)
+            do { try PartModules.writeAll(snapshot, in: url.deletingLastPathComponent()) }
+            catch { result.partsError = error }
+            do { try context.write(to: sidecar) }
+            catch { result.contextError = error }
+            return result
+        }
+        return Task { @MainActor in
+            let result: SaveResult
+            do { result = try await operation.value() }
+            catch { result = SaveResult(primaryError: error) }
+            self.saveTokens.removeAll { $0 == token }
+            self.pendingSaveCount -= 1
+            if result.succeeded { self.recordRecentProject(url) }
+
+            let current = self.projectSession == session && self.project.fileURL == url
+            let latest = self.saveTokens.isEmpty
+            if current && latest {
+                if let error = result.primaryError {
+                    // Restore the previous location only when the primary file could not be saved.
+                    if previousFileURL != url {
+                        self.project.fileURL = previousFileURL
+                        self.project.name = previousName
+                        self.partsRevision += 1
+                    }
+                    self.project.isDirty = true
+                    self.chatError = "Could not save: \(error.localizedDescription)"
+                    self.statusText = "Could not save \(url.lastPathComponent)"
+                } else {
+                    if let error = result.partsError {
+                        self.chatError = "Saved \(url.lastPathComponent), but could not write parts/: \(error.localizedDescription)"
+                    }
+                    if let error = result.contextError {
+                        self.chatError = "Saved \(url.lastPathComponent), but could not save context: \(error.localizedDescription)"
+                    } else {
+                        self.statusText = "Saved \(url.lastPathComponent) and context \(sidecar.lastPathComponent)"
+                    }
+                }
+            }
+            self.finishBackgroundProgress()
+        }
     }
 
     /// Saves the .scad and its sidecar to a given URL without showing a panel.
-    func save(to url: URL) {
+    @discardableResult
+    func save(to url: URL) -> Task<Void, Never> {
         writeSCAD(to: url)
     }
 
@@ -497,13 +602,39 @@ final class CADStore: ObservableObject {
         startActivityClock()
     }
 
+    func setBackgroundProgress(_ message: String) {
+        backgroundProgress = message
+        if activityStartDate == nil {
+            activityStartDate = Date()
+            activityClock = Date()
+        }
+        if !isSending {
+            activeStage = message
+            statusText = message
+        }
+        startActivityClock()
+    }
+
+    func finishBackgroundProgress() {
+        if isOpeningProject || isRenderingProjectTabs || isRendering {
+            if !backgroundProgress.isEmpty && !isSending { activeStage = backgroundProgress }
+            return
+        }
+        if pendingSaveCount > 0 {
+            setBackgroundProgress("Saving project files…")
+            return
+        }
+        backgroundProgress = ""
+        endActivity()
+    }
+
     private func startActivityClock() {
         guard activityClockTask == nil else { return }
         activityClockTask = Task { @MainActor [weak self] in
             while !Task.isCancelled {
                 try? await Task.sleep(nanoseconds: 1_000_000_000)
                 guard let self, !Task.isCancelled else { return }
-                if !self.isSending && !self.isRendering && !self.isRunningFitTest && !self.isRunningHoleVerification {
+                if !self.isSending && !self.isRendering && !self.isOpeningProject && !self.isRenderingProjectTabs && self.pendingSaveCount == 0 && !self.isRunningFitTest && !self.isRunningHoleVerification {
                     self.activityClockTask = nil
                     return
                 }
@@ -514,6 +645,10 @@ final class CADStore: ObservableObject {
 
     func endActivity() {
         if !isSending && !isRendering {
+            if isOpeningProject || isRenderingProjectTabs || pendingSaveCount > 0 {
+                if !backgroundProgress.isEmpty { activeStage = backgroundProgress }
+                return
+            }
             activityStartDate = nil
             activeStage = ""
         }
@@ -525,6 +660,20 @@ final class CADStore: ObservableObject {
         if isSending || activeAITask != nil || grokTask != nil {
             stopAI(appendNote: true)
             return
+        }
+        if isOpeningProject {
+            projectLoadToken = UUID()
+            projectLoadTask?.cancel()
+            projectLoadTask = nil
+            isOpeningProject = false
+            backgroundProgress = ""
+            endActivity()
+            statusText = "Opening project cancelled"
+            return
+        }
+        if isRenderingProjectTabs {
+            projectBatchCancelled = true
+            batchCancelTask?.cancel()
         }
         cancelRequested = true
         OpenSCADProcessRegistry.shared.cancelAll()
@@ -928,13 +1077,15 @@ final class CADStore: ObservableObject {
             return
         }
         partsRevision += 1
-        writePartModules()
         let renderedTabID = activeTabID
+        let renderedTabName = activeTabName
+        let assets = assetsDirectory
         renderGeneration += 1
         let generation = renderGeneration
         isRendering = true
-        beginStage("Rendering 3D model with OpenSCAD…")
-        let binary = settings.resolvedOpenSCADPath
+        beginStage("Preparing project files…")
+        let pendingWrite = writePartModules()
+        let configuredBinary = settings.openSCADPath
         defer {
             if generation == renderGeneration {
                 isRendering = false
@@ -942,7 +1093,23 @@ final class CADStore: ObservableObject {
             }
         }
         do {
-            let result = try await OpenSCADEngine.compile(scad: code, binary: binary, assetsDirectory: assetsDirectory)
+            _ = try? await pendingWrite.value()
+            let binary = try await BackgroundWork.run { OpenSCADEngine.resolveBinary(configured: configuredBinary) }
+            guard generation == renderGeneration, renderedTabID == activeTabID else { return }
+            let result = try await RenderProgress.$handler.withValue({ [weak self] stage in
+                await MainActor.run {
+                    guard let self, self.renderGeneration == generation else { return }
+                    if self.isSending {
+                        self.activeStage = "Rendering \(renderedTabName) · " + stage
+                    } else {
+                        let message = "Rendering \(renderedTabName) · " + stage
+                        self.activeStage = message
+                        self.statusText = message
+                    }
+                }
+            }, operation: {
+                try await OpenSCADEngine.compile(scad: code, binary: binary, assetsDirectory: assets)
+            })
             guard generation == renderGeneration, renderedTabID == activeTabID else { return }
             mesh = result.mesh
             stats = RenderStats(
@@ -967,6 +1134,11 @@ final class CADStore: ObservableObject {
             scheduleOverlayContactAnalysis()
         } catch {
             guard generation == renderGeneration, renderedTabID == activeTabID else { return }
+            if error is CancellationError {
+                compileError = nil
+                statusText = "Render cancelled"
+                return
+            }
             if case OpenSCADError.cancelled = error {
                 compileError = nil
                 statusText = "Render cancelled"

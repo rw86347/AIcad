@@ -216,8 +216,12 @@ enum PartModules {
         return s
     }
 
+    private static let writeLock = NSRecursiveLock()
+
     /// Writes parts/<slug>.scad for every tab and removes generated part files for tabs that no longer exist.
     static func writeAll(_ tabs: [ProjectTab], in projectDirectory: URL) throws {
+        writeLock.lock()
+        defer { writeLock.unlock() }
         let fm = FileManager.default
         let dir = projectDirectory.appendingPathComponent(directoryName, isDirectory: true)
         try fm.createDirectory(at: dir, withIntermediateDirectories: true)

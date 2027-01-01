@@ -91,6 +91,7 @@ final class CreateTabRecentTests: XCTestCase {
         XCTAssertEqual(store.tabs[1].scadCode, "cube(20);\n")
         XCTAssertEqual(store.tabs[1].pins.count, 1)
         XCTAssertEqual(store.tabs[1].history.entries.map(\.scadCode), ["cube(10);\n", "cube(20);\n"])
+        await BackgroundWork.waitForProjectIO()
         XCTAssertTrue(try part("adapter_plate").contains("cube(20);"))
         XCTAssertFalse(try part("adapter_plate").contains("cube(10);"))
 
@@ -160,24 +161,25 @@ final class CreateTabRecentTests: XCTestCase {
         XCTAssertTrue(RecentProjectsStore(defaults: defaults).paths.isEmpty)
     }
 
-    func testSuccessfulOpenAndSaveRecordRecentProjects() throws {
+    func testSuccessfulOpenAndSaveRecordRecentProjects() async throws {
         let a = directory.appendingPathComponent("a.scad")
         let b = directory.appendingPathComponent("b.scad")
-        store.save(to: a)
+        await store.save(to: a).value
         XCTAssertEqual(store.recentProjects, [RecentProjectsStore.normalize(a.path)])
 
         try "cube(2);\n".write(to: b, atomically: true, encoding: .utf8)
-        store.openFile(at: b)
+        await store.openFile(at: b).value
         XCTAssertEqual(store.recentProjects, [b, a].map { RecentProjectsStore.normalize($0.path) })
 
         store.openRecentProject(a.path)
+        await store.projectLoadTask?.value
         XCTAssertEqual(store.project.name, "a")
         XCTAssertEqual(store.recentProjects, [a, b].map { RecentProjectsStore.normalize($0.path) })
 
         let before = store.recentProjects
-        store.openFile(at: directory.appendingPathComponent("missing.scad"))
+        await store.openFile(at: directory.appendingPathComponent("missing.scad")).value
         XCTAssertEqual(store.recentProjects, before)
-        store.save(to: directory.appendingPathComponent("missing-folder/fail.scad"))
+        await store.save(to: directory.appendingPathComponent("missing-folder/fail.scad")).value
         XCTAssertEqual(store.recentProjects, before)
     }
 

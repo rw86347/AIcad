@@ -1,6 +1,8 @@
 import Foundation
+import Darwin
 
 struct OpenSCADCompileResult {
+
     var stlData: Data
     var mesh: STLMesh
     var duration: TimeInterval
@@ -99,6 +101,14 @@ enum OpenSCADEngine {
         return nil
     }
 
+    static func resolveBinary(configured: String) -> String? {
+        let trimmed = configured.trimmingCharacters(in: .whitespacesAndNewlines)
+        if !trimmed.isEmpty, FileManager.default.isExecutableFile(atPath: trimmed) {
+            return trimmed
+        }
+        return detectBinary()
+    }
+
     static func version(of binary: String) async -> String {
         do {
             let result = try await runProcess(executable: binary, arguments: ["--version"], timeout: 15)
@@ -140,20 +150,18 @@ enum OpenSCADEngine {
     static func compile(scad: String, binary: String?, timeout: TimeInterval = 120, assetsDirectory: URL? = nil, preserveColors: Bool = true) async throws -> OpenSCADCompileResult {
         let source = scad.trimmingCharacters(in: .whitespacesAndNewlines)
         guard !source.isEmpty else { throw OpenSCADError.emptySource }
-        guard let binary, FileManager.default.isExecutableFile(atPath: binary) else {
+        try Task.checkCancellation()
+        guard let binary, try await BackgroundWork.run({ FileManager.default.isExecutableFile(atPath: binary) }) else {
             throw OpenSCADError.binaryNotFound
         }
-
-        let fm = FileManager.default
-        let work = fm.temporaryDirectory.appendingPathComponent("aicad-\(UUID().uuidString)", isDirectory: true)
-        try fm.createDirectory(at: work, withIntermediateDirectories: true)
-        defer { try? fm.removeItem(at: work) }
+        let work = try await prepareWorkspace(prefix: "aicad-", source: source, assetsDirectory: assetsDirectory)
+        defer { cleanupWorkspace(work) }
 
         let input = work.appendingPathComponent("model.scad")
         let output = work.appendingPathComponent("model.stl")
-        try source.write(to: input, atomically: true, encoding: .utf8)
-        copyAssets(assetsDirectory, into: work)
+        try Task.checkCancellation()
 
+        await RenderProgress.report("Rendering with OpenSCAD…")
         let start = Date()
         var usedManifold = false
         let manifold = await manifoldSupport(binary)
@@ -166,55 +174,76 @@ enum OpenSCADEngine {
         var result = try await runProcess(executable: binary, arguments: args, timeout: timeout)
         var log = combinedLog(result)
 
-        if usedManifold && (result.status != 0 || !fm.fileExists(atPath: output.path)) && mentionsUnknownBackend(log) {
-            usedManifold = false
-            args = ["-o", output.path, "--export-format", "binstl", input.path]
-            result = try await runProcess(executable: binary, arguments: args, timeout: timeout)
-            log = combinedLog(result)
+        if usedManifold && mentionsUnknownBackend(log) {
+            let exists = try await fileExists(output)
+            if result.status != 0 || !exists {
+                usedManifold = false
+                args = ["-o", output.path, "--export-format", "binstl", input.path]
+                result = try await runProcess(executable: binary, arguments: args, timeout: timeout)
+                log = combinedLog(result)
+            }
         }
 
         // Older builds may not accept --export-format.
-        if (result.status != 0 || !fm.fileExists(atPath: output.path)) && log.lowercased().contains("export-format") {
-            args = (usedManifold ? manifoldArguments(manifold) : []) + ["-o", output.path, input.path]
-            result = try await runProcess(executable: binary, arguments: args, timeout: timeout)
-            log = combinedLog(result)
+        if log.lowercased().contains("export-format") {
+            let exists = try await fileExists(output)
+            if result.status != 0 || !exists {
+                args = (usedManifold ? manifoldArguments(manifold) : []) + ["-o", output.path, input.path]
+                result = try await runProcess(executable: binary, arguments: args, timeout: timeout)
+                log = combinedLog(result)
+            }
         }
 
+        try Task.checkCancellation()
         let duration = Date().timeIntervalSince(start)
 
-        guard fm.fileExists(atPath: output.path) else {
+        guard try await fileExists(output) else {
             if result.status != 0 {
                 throw OpenSCADError.compileFailed(cleanLog(log, status: result.status))
             }
             throw OpenSCADError.noOutput
         }
 
-        let data = try Data(contentsOf: output)
+        await RenderProgress.report("Loading rendered 3D model…")
+        let data = try await BackgroundWork.run { try Data(contentsOf: output) }
         if data.isEmpty {
             throw OpenSCADError.compileFailed(cleanLog(log, status: result.status))
         }
 
         do {
-            var mesh = try STLParser.parse(data)
+            var mesh = try await BackgroundWork.run { try STLParser.parse(data) }
             if preserveColors, !Task.isCancelled {
                 let coloredSources = OpenSCADColors.sources(for: source)
                 if !coloredSources.isEmpty {
+                    await RenderProgress.report("Rendering colors…")
                     var components: [(color: STLColor?, mesh: STLMesh)] = []
                     for item in coloredSources {
                         if Task.isCancelled { break }
-                        if let component = try? await compile(scad: item.code, binary: binary, timeout: timeout,
-                                                              assetsDirectory: assetsDirectory, preserveColors: false) {
+                        if let component = try? await RenderProgress.$handler.withValue(nil, operation: {
+                            try await compile(scad: item.code, binary: binary, timeout: timeout,
+                                              assetsDirectory: assetsDirectory, preserveColors: false)
+                        }) {
                             components.append((color: item.color, mesh: component.mesh))
                         }
                     }
                     if !components.isEmpty {
-                        OpenSCADColors.apply(components, to: &mesh)
+                        let baseMesh = mesh
+                        let coloredComponents = components
+                        mesh = try await BackgroundWork.run {
+                            var value = baseMesh
+                            OpenSCADColors.apply(coloredComponents, to: &value)
+                            return value
+                        }
                     }
                 }
                 if !Task.isCancelled {
-                    await AssemblyParts.annotate(source: source, mesh: &mesh, binary: binary, assetsDirectory: assetsDirectory)
+                    await RenderProgress.report("Preparing assembly parts…")
+                    await RenderProgress.$handler.withValue(nil, operation: {
+                        await AssemblyParts.annotate(source: source, mesh: &mesh, binary: binary, assetsDirectory: assetsDirectory)
+                    })
                 }
             }
+            try Task.checkCancellation()
             return OpenSCADCompileResult(
                 stlData: data,
                 mesh: mesh,
@@ -223,6 +252,8 @@ enum OpenSCADEngine {
                 binaryPath: binary,
                 usedManifold: usedManifold
             )
+        } catch is CancellationError {
+            throw CancellationError()
         } catch {
             let detail = cleanLog(log, status: result.status)
             throw OpenSCADError.compileFailed(detail.isEmpty ? error.localizedDescription : detail + "\n" + error.localizedDescription)
@@ -233,17 +264,13 @@ enum OpenSCADEngine {
     static func renderPNG(scad: String, binary: String?, width: Int, height: Int, angle: String?, assetsDirectory: URL? = nil) async throws -> Data {
         let source = scad.trimmingCharacters(in: .whitespacesAndNewlines)
         guard !source.isEmpty else { throw OpenSCADError.emptySource }
-        guard let binary, FileManager.default.isExecutableFile(atPath: binary) else {
+        guard let binary, try await BackgroundWork.run({ FileManager.default.isExecutableFile(atPath: binary) }) else {
             throw OpenSCADError.binaryNotFound
         }
-        let fm = FileManager.default
-        let work = fm.temporaryDirectory.appendingPathComponent("aicad-png-\(UUID().uuidString)", isDirectory: true)
-        try fm.createDirectory(at: work, withIntermediateDirectories: true)
-        defer { try? fm.removeItem(at: work) }
+        let work = try await prepareWorkspace(prefix: "aicad-png-", source: source, assetsDirectory: assetsDirectory)
+        defer { cleanupWorkspace(work) }
         let input = work.appendingPathComponent("model.scad")
         let output = work.appendingPathComponent("preview.png")
-        try source.write(to: input, atomically: true, encoding: .utf8)
-        copyAssets(assetsDirectory, into: work)
 
         var args = [
             "-o", output.path,
@@ -263,32 +290,26 @@ enum OpenSCADEngine {
         }
         args.append(input.path)
         var result = try await runProcess(executable: binary, arguments: args, timeout: 180)
-        if !fm.fileExists(atPath: output.path) {
+        if !(try await fileExists(output)) {
             args.removeAll { $0.hasPrefix("--enable") || $0.hasPrefix("--backend") || $0.hasPrefix("--camera") }
             result = try await runProcess(executable: binary, arguments: args, timeout: 180)
         }
-        guard fm.fileExists(atPath: output.path) else {
+        guard (try await fileExists(output)) else {
             throw OpenSCADError.compileFailed(cleanLog(combinedLog(result), status: result.status))
         }
-        return try Data(contentsOf: output)
+        return try await BackgroundWork.run { try Data(contentsOf: output) }
     }
 
     /// Exports the current model to STL or 3MF at a user-chosen URL.
     static func export(scad: String, binary: String?, to destination: URL, timeout: TimeInterval = 180, assetsDirectory: URL? = nil) async throws -> String {
         let source = scad.trimmingCharacters(in: .whitespacesAndNewlines)
         guard !source.isEmpty else { throw OpenSCADError.emptySource }
-        guard let binary, FileManager.default.isExecutableFile(atPath: binary) else {
+        guard let binary, try await BackgroundWork.run({ FileManager.default.isExecutableFile(atPath: binary) }) else {
             throw OpenSCADError.binaryNotFound
         }
-
-        let fm = FileManager.default
-        let work = fm.temporaryDirectory.appendingPathComponent("aicad-export-\(UUID().uuidString)", isDirectory: true)
-        try fm.createDirectory(at: work, withIntermediateDirectories: true)
-        defer { try? fm.removeItem(at: work) }
-
+        let work = try await prepareWorkspace(prefix: "aicad-export-", source: source, assetsDirectory: assetsDirectory)
+        defer { cleanupWorkspace(work) }
         let input = work.appendingPathComponent("model.scad")
-        try source.write(to: input, atomically: true, encoding: .utf8)
-        copyAssets(assetsDirectory, into: work)
 
         let ext = destination.pathExtension.lowercased()
         var args: [String] = ["-o", destination.path]
@@ -305,12 +326,13 @@ enum OpenSCADEngine {
 
         var result = try await runProcess(executable: binary, arguments: args, timeout: timeout)
         var log = combinedLog(result)
-        if (result.status != 0 || !fm.fileExists(atPath: destination.path)) && mentionsUnknownBackend(log) {
+        let destinationExists = try await fileExists(destination)
+        if (result.status != 0 || !destinationExists) && mentionsUnknownBackend(log) {
             args.removeAll { $0.hasPrefix("--backend") || $0.hasPrefix("--enable") }
             result = try await runProcess(executable: binary, arguments: args, timeout: timeout)
             log = combinedLog(result)
         }
-        guard fm.fileExists(atPath: destination.path) else {
+        guard (try await fileExists(destination)) else {
             throw OpenSCADError.compileFailed(cleanLog(log, status: result.status))
         }
         return log
@@ -343,29 +365,172 @@ enum OpenSCADEngine {
     }
 
 
-    /// Copies the project's assets/ folder next to the temporary .scad so relative import("assets/...") resolves.
+    private static func fileExists(_ url: URL) async throws -> Bool {
+        try await BackgroundWork.run { FileManager.default.fileExists(atPath: url.path) }
+    }
+
+    private static func prepareWorkspace(prefix: String, source: String, assetsDirectory: URL?) async throws -> URL {
+        try Task.checkCancellation()
+        await RenderProgress.report("Staging assets…")
+        await BackgroundWork.waitForProjectIO()
+        return try await BackgroundWork.run {
+            let fm = FileManager.default
+            let work = fm.temporaryDirectory.appendingPathComponent(prefix + UUID().uuidString, isDirectory: true)
+            try fm.createDirectory(at: work, withIntermediateDirectories: true)
+            do {
+                try source.write(to: work.appendingPathComponent("model.scad"), atomically: true, encoding: .utf8)
+                copyAssets(assetsDirectory, into: work, source: source)
+                return work
+            } catch {
+                try? fm.removeItem(at: work)
+                throw error
+            }
+        }
+    }
+
+    private static func cleanupWorkspace(_ work: URL) {
+        BackgroundWork.staging.async {
+            try? FileManager.default.removeItem(at: work)
+        }
+    }
+
+    private static let cadAssetExtensions: Set<String> = [
+        "scad", "stl", "dxf", "svg", "obj", "3mf", "off", "amf", "dat"
+    ]
+    private static let scratchDirectories: Set<String> = [
+        "pcb", "pcb_work", "renders", "render", "debug", "compact", "backup", "backups",
+        "scratch", "tmp", "temp", "cache", ".git", "node_modules", "__pycache__",
+        "screenshots", "logs", "dist", "build"
+    ]
+
+    private static func isScratchDirectory(_ name: String) -> Bool {
+        let lower = name.lowercased()
+        return lower.hasPrefix(".") || lower.hasPrefix("backup-") || lower.hasPrefix("backup_")
+            || scratchDirectories.contains(lower)
+    }
+
+    private static func linkExists(_ url: URL) -> Bool {
+        var info = stat()
+        return lstat(url.path, &info) == 0
+    }
+
+    /// Stages only CAD inputs as symbolic links. Metadata-only directory listing avoids reading unrelated files,
+    /// and scratch directories are never entered.
     static func copyAssets(_ assets: URL?, into work: URL) {
+        copyAssets(assets, into: work, source: "", createLink: { link, target in
+            try FileManager.default.createSymbolicLink(at: link, withDestinationURL: target)
+        })
+    }
+
+    static func copyAssets(_ assets: URL?, into work: URL, source: String) {
+        copyAssets(assets, into: work, source: source, createLink: { link, target in
+            try FileManager.default.createSymbolicLink(at: link, withDestinationURL: target)
+        })
+    }
+
+    static func copyAssets(_ assets: URL?, into work: URL, source: String,
+                           createLink: (URL, URL) throws -> Void) {
         guard let assets else { return }
         let fm = FileManager.default
-        var isDir: ObjCBool = false
-        if fm.fileExists(atPath: assets.path, isDirectory: &isDir), isDir.boolValue {
-            let dest = work.appendingPathComponent("assets", isDirectory: true)
-            try? fm.removeItem(at: dest)
-            try? fm.copyItem(at: assets, to: dest)
+
+        func kind(_ url: URL) -> (exists: Bool, directory: Bool) {
+            var isDir: ObjCBool = false
+            let exists = fm.fileExists(atPath: url.path, isDirectory: &isDir)
+            return (exists, exists && isDir.boolValue)
         }
-        // Reusable tab modules live in parts/ beside assets/.
-        let parts = assets.deletingLastPathComponent().appendingPathComponent("parts", isDirectory: true)
-        var partsDir: ObjCBool = false
-        if fm.fileExists(atPath: parts.path, isDirectory: &partsDir), partsDir.boolValue {
-            let dest = work.appendingPathComponent("parts", isDirectory: true)
-            try? fm.removeItem(at: dest)
-            try? fm.copyItem(at: parts, to: dest)
+
+        func stageFile(_ item: URL, _ destination: URL) {
+            if item.standardizedFileURL == destination.standardizedFileURL { return }
+            if linkExists(destination) { try? fm.removeItem(at: destination) }
+            do {
+                try createLink(destination, item.standardizedFileURL)
+            } catch {
+                try? fm.copyItem(at: item, to: destination)
+            }
+        }
+
+        func stageDirectory(_ directory: URL, into destination: URL, ancestors: Set<String>) {
+            var visited = ancestors
+            let canonical = directory.resolvingSymlinksInPath().standardizedFileURL.path
+            guard visited.insert(canonical).inserted else { return }
+            try? fm.createDirectory(at: destination, withIntermediateDirectories: true)
+            guard let items = try? fm.contentsOfDirectory(at: directory, includingPropertiesForKeys: [.isDirectoryKey, .isSymbolicLinkKey],
+                                                          options: [.skipsHiddenFiles]) else { return }
+            for item in items {
+                let name = item.lastPathComponent
+                guard !name.hasPrefix(".") else { continue }
+                let values = try? item.resourceValues(forKeys: [.isDirectoryKey, .isSymbolicLinkKey])
+                let isDirectory: Bool
+                if values?.isSymbolicLink == true {
+                    // Never follow a scratch directory, even when it is itself a link.
+                    if isScratchDirectory(name) { continue }
+                    isDirectory = kind(item).directory
+                } else {
+                    isDirectory = values?.isDirectory ?? false
+                }
+                let target = destination.appendingPathComponent(name, isDirectory: isDirectory)
+                if isDirectory {
+                    guard !isScratchDirectory(name) else { continue }
+                    if item.resolvingSymlinksInPath().standardizedFileURL == work.resolvingSymlinksInPath().standardizedFileURL { continue }
+                    stageDirectory(item, into: target, ancestors: visited)
+                } else if cadAssetExtensions.contains(item.pathExtension.lowercased()) {
+                    stageFile(item, target)
+                }
+            }
+        }
+
+        let root = assets.deletingLastPathComponent()
+        let parts = root.appendingPathComponent("parts", isDirectory: true)
+        for (directory, name) in [(assets, "assets"), (parts, "parts")] {
+            if kind(directory).directory {
+                let destination = work.appendingPathComponent(name, isDirectory: true)
+                if linkExists(destination) { try? fm.removeItem(at: destination) }
+                stageDirectory(directory, into: destination, ancestors: [])
+            }
+        }
+
+        // Root-level CAD files may also be referenced directly. Never stage directories from the project root,
+        // and never link over the temporary compiler input or its output files.
+        let reserved: Set<String> = ["model.scad", "model.stl", "preview.png"]
+        if let items = try? fm.contentsOfDirectory(at: root, includingPropertiesForKeys: [.isDirectoryKey, .isSymbolicLinkKey],
+                                                   options: [.skipsHiddenFiles]) {
+            for item in items {
+                let name = item.lastPathComponent
+                guard !name.hasPrefix("."), !reserved.contains(name.lowercased()),
+                      cadAssetExtensions.contains(item.pathExtension.lowercased()) else { continue }
+                let values = try? item.resourceValues(forKeys: [.isDirectoryKey, .isSymbolicLinkKey])
+                let isDirectory = values?.isSymbolicLink == true ? kind(item).directory : (values?.isDirectory ?? false)
+                guard !isDirectory else { continue }
+                stageFile(item, work.appendingPathComponent(name))
+            }
+        }
+
+        // OpenSCAD surface() can read PNG heightmaps. Stage only images the model explicitly names.
+        if source.contains("surface"),
+           let regex = try? NSRegularExpression(pattern: #"surface\s*\(\s*(?:file\s*=\s*)?"([^"]+)""#) {
+            let ns = source as NSString
+            for match in regex.matches(in: source, range: NSRange(location: 0, length: ns.length)) {
+                let reference = ns.substring(with: match.range(at: 1))
+                let components = reference.split(separator: "/").map(String.init).filter { $0 != "." }
+                guard components.count > 1, ["assets", "parts"].contains(components[0]),
+                      !components.contains(".."), !reference.hasPrefix("/"),
+                      (reference as NSString).pathExtension.lowercased() == "png" else { continue }
+                let base = components[0] == "assets" ? assets : parts
+                let original = components.dropFirst().reduce(base) { $0.appendingPathComponent($1) }
+                let destination = components.reduce(work) { $0.appendingPathComponent($1) }
+                var isDir: ObjCBool = false
+                if !linkExists(destination), fm.fileExists(atPath: original.path, isDirectory: &isDir), !isDir.boolValue {
+                    try? fm.createDirectory(at: destination.deletingLastPathComponent(), withIntermediateDirectories: true)
+                    stageFile(original, destination)
+                }
+            }
         }
     }
 
     static func runProcess(executable: String, arguments: [String], timeout: TimeInterval) async throws -> ProcessOutput {
-        try await withCheckedThrowingContinuation { continuation in
-            DispatchQueue.global(qos: .userInitiated).async {
+        try Task.checkCancellation()
+        return try await withCheckedThrowingContinuation { continuation in
+            BackgroundWork.processes.async {
                 let process = Process()
                 process.executableURL = URL(fileURLWithPath: executable)
                 process.arguments = arguments

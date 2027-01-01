@@ -35,8 +35,14 @@ extension CADStore {
 
     /// Copies assets/ beside the saved .scad so relative import paths stay portable.
     func copyAssets(from source: URL? = nil, beside scadURL: URL) {
-        let fm = FileManager.default
         let source = source ?? assetsDirectory
+        BackgroundWork.submit {
+            CADStore.copySavedAssets(from: source, beside: scadURL)
+        }
+    }
+
+    nonisolated static func copySavedAssets(from source: URL, beside scadURL: URL) {
+        let fm = FileManager.default
         let dest = scadURL.deletingLastPathComponent().appendingPathComponent("assets", isDirectory: true)
         guard fm.fileExists(atPath: source.path) else { return }
         if source.standardizedFileURL == dest.standardizedFileURL { return }

@@ -21,11 +21,13 @@ struct ActivityPill: View {
                 .font(compact ? .caption.weight(.semibold) : .body.weight(.semibold))
                 .foregroundStyle(Color.accentColor)
             VStack(alignment: .leading, spacing: 1) {
-                Text(store.activeStage.isEmpty ? "Working…" : store.activeStage)
+                Text(!store.backgroundProgress.isEmpty && !store.isSending && !store.isRendering ? store.backgroundProgress : (store.activeStage.isEmpty ? "Working…" : store.activeStage))
                     .font(compact ? .caption.weight(.semibold) : .headline)
                     .lineLimit(1)
                 if !compact {
-                    Text("Working for \(aicadElapsedText(since: store.activityStartDate, now: store.activityClock)). AI can take a few minutes on detailed models.")
+                    Text(store.isSending
+                         ? "Working for \(aicadElapsedText(since: store.activityStartDate, now: store.activityClock)). AI can take a few minutes on detailed models."
+                         : "Working in the background for \(aicadElapsedText(since: store.activityStartDate, now: store.activityClock)). You can continue using AIcad.")
                         .font(.caption)
                         .foregroundStyle(.secondary)
                 }

@@ -309,12 +309,12 @@ final class UndoRedoTests: XCTestCase {
         XCTAssertFalse(store.tabs.contains(where: { $0.id == other.id }))
     }
 
-    func testSavedAndLegacyHistoryRoundTrip() throws {
+    func testSavedAndLegacyHistoryRoundTrip() async throws {
         store.setPartColor(id: "model", rgb: [0, 1, 0])
         store.editSCADCode("cube(11);\n")
         let url = directory.appendingPathComponent("project.scad")
-        store.save(to: url)
-        store.openFile(at: url)
+        await store.save(to: url).value
+        await store.openFile(at: url).value
         XCTAssertEqual(store.project.scadCode, "cube(11);\n")
         XCTAssertEqual(store.partCustomColors["model"], [0, 1, 0])
         store.undo()
@@ -329,14 +329,14 @@ final class UndoRedoTests: XCTestCase {
         XCTAssertEqual(try JSONDecoder().decode(HistoryEntry.self, from: data), legacy)
     }
 
-    func testOpeningProjectRecoversSavedContentMissingFromHistory() {
+    func testOpeningProjectRecoversSavedContentMissingFromHistory() async {
         let url = directory.appendingPathComponent("project.scad")
         store.project.scadCode = "cube(42);\n"
         // Simulate a project saved by an older version that did not record IPC edits.
         let context = store.sessionContext(scadFileName: url.lastPathComponent)
         try? store.project.scadCode.write(to: url, atomically: true, encoding: .utf8)
         try? context.write(to: AIcadSessionContext.sidecarURL(for: url))
-        store.openFile(at: url)
+        await store.openFile(at: url).value
         XCTAssertEqual(store.project.scadCode, "cube(42);\n")
         XCTAssertTrue(store.canUndo)
         store.undo()
