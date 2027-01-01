@@ -122,18 +122,87 @@ enum OpenSCADEngine {
     struct ManifoldSupport {
         var enableFlag: Bool
         var backendFlag: Bool
+        var renderColorsFlag: Bool = false
         var any: Bool { enableFlag || backendFlag }
     }
 
-    /// OpenSCAD 2024.x turns Manifold on with `--enable=manifold`. Later builds also accept `--backend=Manifold`.
+    private static let supportCacheLock = NSLock()
+    private static var supportCache: [String: ManifoldSupport] = [:]
+
+    private static func cachedSupport(for binary: String) -> ManifoldSupport? {
+        supportCacheLock.lock()
+        defer { supportCacheLock.unlock() }
+        return supportCache[binary]
+    }
+
+    private static func storeSupport(_ support: ManifoldSupport, for binary: String) {
+        supportCacheLock.lock()
+        defer { supportCacheLock.unlock() }
+        supportCache[binary] = support
+    }
+
+    /// OpenSCAD 2024.x turns Manifold on with --enable=manifold and per-face colors with --enable=render-colors.
+    /// Later builds also accept --backend=Manifold. Cached per binary path so --help runs once.
     static func manifoldSupport(_ binary: String) async -> ManifoldSupport {
-        var support = ManifoldSupport(enableFlag: false, backendFlag: false)
+        if let cached = cachedSupport(for: binary) {
+            return cached
+        }
+
+        var support = ManifoldSupport(enableFlag: false, backendFlag: false, renderColorsFlag: false)
         if let result = try? await runProcess(executable: binary, arguments: ["--help"], timeout: 15) {
             let text = (result.stdout + "\n" + result.stderr).lowercased()
             support.enableFlag = text.contains("manifold")
             support.backendFlag = text.contains("--backend")
+            support.renderColorsFlag = text.contains("render-colors")
         }
+        storeSupport(support, for: binary)
         return support
+    }
+
+    /// Returns true if source or any use/include .scad file it references may invoke color(...).
+    /// Plain monochrome models return false so they stay on the fast binary STL path.
+    static func mayContainColors(source: String, assetsDirectory: URL?) -> Bool {
+        let stripped = OpenSCADColors.removingComments(source)
+        if stripped.contains("color(") || stripped.contains("color (") {
+            return true
+        }
+        guard stripped.contains("use") || stripped.contains("include") else {
+            return false
+        }
+        guard let regex = try? NSRegularExpression(pattern: #"(?:use|include)\s*<([^>]+)>"#) else {
+            return false
+        }
+        let ns = stripped as NSString
+        let matches = regex.matches(in: stripped, range: NSRange(location: 0, length: ns.length))
+        guard !matches.isEmpty else { return false }
+
+        let root = assetsDirectory?.deletingLastPathComponent()
+        let parts = root?.appendingPathComponent("parts", isDirectory: true)
+        let fm = FileManager.default
+        for match in matches {
+            let rel = ns.substring(with: match.range(at: 1)).trimmingCharacters(in: .whitespacesAndNewlines)
+            guard !rel.isEmpty else { continue }
+            var candidates: [URL] = []
+            if let root { candidates.append(root.appendingPathComponent(rel)) }
+            if let parts { candidates.append(parts.appendingPathComponent(rel)) }
+            if let assetsDirectory { candidates.append(assetsDirectory.appendingPathComponent(rel)) }
+
+            var resolved = false
+            for candidate in candidates where fm.fileExists(atPath: candidate.path) {
+                resolved = true
+                if let text = try? String(contentsOf: candidate, encoding: .utf8) {
+                    let clean = OpenSCADColors.removingComments(text)
+                    if clean.contains("color(") || clean.contains("color (") {
+                        return true
+                    }
+                }
+                break
+            }
+            if !resolved && rel.lowercased().hasSuffix(".scad") {
+                return true
+            }
+        }
+        return false
     }
 
     static func supportsManifold(_ binary: String) async -> Bool {
@@ -147,7 +216,7 @@ enum OpenSCADEngine {
         return args
     }
 
-    static func compile(scad: String, binary: String?, timeout: TimeInterval = 120, assetsDirectory: URL? = nil, preserveColors: Bool = true) async throws -> OpenSCADCompileResult {
+    static func compile(scad: String, binary: String?, timeout: TimeInterval = 120, assetsDirectory: URL? = nil, preserveColors: Bool = true, annotateAssembly: Bool = true) async throws -> OpenSCADCompileResult {
         let source = scad.trimmingCharacters(in: .whitespacesAndNewlines)
         guard !source.isEmpty else { throw OpenSCADError.emptySource }
         try Task.checkCancellation()
@@ -159,94 +228,144 @@ enum OpenSCADEngine {
 
         let input = work.appendingPathComponent("model.scad")
         let output = work.appendingPathComponent("model.stl")
+        let offOutput = work.appendingPathComponent("model.off")
         try Task.checkCancellation()
 
-        await RenderProgress.report("Rendering with OpenSCAD…")
-        let start = Date()
-        var usedManifold = false
         let manifold = await manifoldSupport(binary)
-        var args = ["-o", output.path, "--export-format", "binstl", input.path]
-        if manifold.any {
-            args.insert(contentsOf: manifoldArguments(manifold), at: 0)
-            usedManifold = true
+        let wantsColorExport: Bool
+        if preserveColors && manifold.any && manifold.renderColorsFlag {
+            wantsColorExport = try await BackgroundWork.run {
+                mayContainColors(source: source, assetsDirectory: assetsDirectory)
+            }
+        } else {
+            wantsColorExport = false
         }
 
-        var result = try await runProcess(executable: binary, arguments: args, timeout: timeout)
-        var log = combinedLog(result)
+        await RenderProgress.report(wantsColorExport ? "Rendering multi-color model with OpenSCAD…" : "Rendering with OpenSCAD…")
+        let start = Date()
+        var usedManifold = false
+        var data = Data()
+        var mesh: STLMesh? = nil
+        var log = ""
+        var lastStatus: Int32 = 0
 
-        if usedManifold && mentionsUnknownBackend(log) {
-            let exists = try await fileExists(output)
-            if result.status != 0 || !exists {
-                usedManifold = false
-                args = ["-o", output.path, "--export-format", "binstl", input.path]
-                result = try await runProcess(executable: binary, arguments: args, timeout: timeout)
-                log = combinedLog(result)
+        // Fast single-pass multi-color path: OpenSCAD Manifold + --enable=render-colors -> OFF with per-face RGBA.
+        if wantsColorExport {
+            let offArgs = manifoldArguments(manifold) + ["--enable=render-colors", "-o", offOutput.path, input.path]
+            let offResult = try await runProcess(executable: binary, arguments: offArgs, timeout: timeout)
+            let offLog = combinedLog(offResult)
+            if offResult.status == 0, try await fileExists(offOutput) {
+                await RenderProgress.report("Loading multi-color 3D model…")
+                let offData = try await BackgroundWork.run { try Data(contentsOf: offOutput) }
+                if !offData.isEmpty,
+                   let parsed = try? await BackgroundWork.run({ try OFFParser.parse(offData) }),
+                   !parsed.triangles.isEmpty {
+                    data = offData
+                    mesh = parsed
+                    log = offLog
+                    lastStatus = offResult.status
+                    usedManifold = true
+                }
             }
         }
 
-        // Older builds may not accept --export-format.
-        if log.lowercased().contains("export-format") {
-            let exists = try await fileExists(output)
-            if result.status != 0 || !exists {
-                args = (usedManifold ? manifoldArguments(manifold) : []) + ["-o", output.path, input.path]
-                result = try await runProcess(executable: binary, arguments: args, timeout: timeout)
-                log = combinedLog(result)
+        // Standard fast binary STL path (used for monochrome models or as fallback if colored OFF failed).
+        if mesh == nil {
+            var args = ["-o", output.path, "--export-format", "binstl", input.path]
+            if manifold.any {
+                args.insert(contentsOf: manifoldArguments(manifold), at: 0)
+                usedManifold = true
+            }
+
+            var result = try await runProcess(executable: binary, arguments: args, timeout: timeout)
+            log = combinedLog(result)
+            lastStatus = result.status
+
+            if usedManifold && mentionsUnknownBackend(log) {
+                let exists = try await fileExists(output)
+                if result.status != 0 || !exists {
+                    usedManifold = false
+                    args = ["-o", output.path, "--export-format", "binstl", input.path]
+                    result = try await runProcess(executable: binary, arguments: args, timeout: timeout)
+                    log = combinedLog(result)
+                    lastStatus = result.status
+                }
+            }
+
+            // Older builds may not accept --export-format.
+            if log.lowercased().contains("export-format") {
+                let exists = try await fileExists(output)
+                if result.status != 0 || !exists {
+                    args = (usedManifold ? manifoldArguments(manifold) : []) + ["-o", output.path, input.path]
+                    result = try await runProcess(executable: binary, arguments: args, timeout: timeout)
+                    log = combinedLog(result)
+                    lastStatus = result.status
+                }
+            }
+
+            try Task.checkCancellation()
+            guard try await fileExists(output) else {
+                if result.status != 0 {
+                    throw OpenSCADError.compileFailed(cleanLog(log, status: result.status))
+                }
+                throw OpenSCADError.noOutput
+            }
+
+            await RenderProgress.report("Loading rendered 3D model…")
+            data = try await BackgroundWork.run { try Data(contentsOf: output) }
+            if data.isEmpty {
+                throw OpenSCADError.compileFailed(cleanLog(log, status: result.status))
             }
         }
 
         try Task.checkCancellation()
         let duration = Date().timeIntervalSince(start)
 
-        guard try await fileExists(output) else {
-            if result.status != 0 {
-                throw OpenSCADError.compileFailed(cleanLog(log, status: result.status))
-            }
-            throw OpenSCADError.noOutput
-        }
-
-        await RenderProgress.report("Loading rendered 3D model…")
-        let data = try await BackgroundWork.run { try Data(contentsOf: output) }
-        if data.isEmpty {
-            throw OpenSCADError.compileFailed(cleanLog(log, status: result.status))
-        }
-
         do {
-            var mesh = try await BackgroundWork.run { try STLParser.parse(data) }
-            if preserveColors, !Task.isCancelled {
-                let coloredSources = OpenSCADColors.sources(for: source)
-                if !coloredSources.isEmpty {
-                    await RenderProgress.report("Rendering colors…")
-                    var components: [(color: STLColor?, mesh: STLMesh)] = []
-                    for item in coloredSources {
-                        if Task.isCancelled { break }
-                        if let component = try? await RenderProgress.$handler.withValue(nil, operation: {
-                            try await compile(scad: item.code, binary: binary, timeout: timeout,
-                                              assetsDirectory: assetsDirectory, preserveColors: false)
-                        }) {
-                            components.append((color: item.color, mesh: component.mesh))
+            var resolvedMesh: STLMesh
+            if let existing = mesh {
+                resolvedMesh = existing
+            } else {
+                resolvedMesh = try await BackgroundWork.run { try STLParser.parse(data) }
+                // Legacy fallback for older OpenSCAD builds without --enable=render-colors.
+                if preserveColors, !Task.isCancelled {
+                    let coloredSources = OpenSCADColors.sources(for: source)
+                    if !coloredSources.isEmpty {
+                        await RenderProgress.report("Rendering colors…")
+                        var components: [(color: STLColor?, mesh: STLMesh)] = []
+                        for item in coloredSources {
+                            if Task.isCancelled { break }
+                            if let component = try? await RenderProgress.$handler.withValue(nil, operation: {
+                                try await compile(scad: item.code, binary: binary, timeout: timeout,
+                                                  assetsDirectory: assetsDirectory, preserveColors: false, annotateAssembly: false)
+                            }) {
+                                components.append((color: item.color, mesh: component.mesh))
+                            }
+                        }
+                        if !components.isEmpty {
+                            let baseMesh = resolvedMesh
+                            let coloredComponents = components
+                            resolvedMesh = try await BackgroundWork.run {
+                                var value = baseMesh
+                                OpenSCADColors.apply(coloredComponents, to: &value)
+                                return value
+                            }
                         }
                     }
-                    if !components.isEmpty {
-                        let baseMesh = mesh
-                        let coloredComponents = components
-                        mesh = try await BackgroundWork.run {
-                            var value = baseMesh
-                            OpenSCADColors.apply(coloredComponents, to: &value)
-                            return value
-                        }
-                    }
-                }
-                if !Task.isCancelled {
-                    await RenderProgress.report("Preparing assembly parts…")
-                    await RenderProgress.$handler.withValue(nil, operation: {
-                        await AssemblyParts.annotate(source: source, mesh: &mesh, binary: binary, assetsDirectory: assetsDirectory)
-                    })
                 }
             }
+
+            if annotateAssembly, preserveColors, !Task.isCancelled {
+                await RenderProgress.report("Preparing assembly parts…")
+                await RenderProgress.$handler.withValue(nil, operation: {
+                    await AssemblyParts.annotate(source: source, mesh: &resolvedMesh, binary: binary, assetsDirectory: assetsDirectory)
+                })
+            }
+
             try Task.checkCancellation()
             return OpenSCADCompileResult(
                 stlData: data,
-                mesh: mesh,
+                mesh: resolvedMesh,
                 duration: duration,
                 log: log,
                 binaryPath: binary,
@@ -255,7 +374,7 @@ enum OpenSCADEngine {
         } catch is CancellationError {
             throw CancellationError()
         } catch {
-            let detail = cleanLog(log, status: result.status)
+            let detail = cleanLog(log, status: lastStatus)
             throw OpenSCADError.compileFailed(detail.isEmpty ? error.localizedDescription : detail + "\n" + error.localizedDescription)
         }
     }
@@ -491,7 +610,7 @@ enum OpenSCADEngine {
 
         // Root-level CAD files may also be referenced directly. Never stage directories from the project root,
         // and never link over the temporary compiler input or its output files.
-        let reserved: Set<String> = ["model.scad", "model.stl", "preview.png"]
+        let reserved: Set<String> = ["model.scad", "model.stl", "model.off", "model.3mf", "preview.png"]
         if let items = try? fm.contentsOfDirectory(at: root, includingPropertiesForKeys: [.isDirectoryKey, .isSymbolicLinkKey],
                                                    options: [.skipsHiddenFiles]) {
             for item in items {

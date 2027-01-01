@@ -33,6 +33,8 @@ struct STLBounds: Equatable {
 enum STLFormat: String, Equatable {
     case binary
     case ascii
+    case off
+    case threeMF
 }
 
 struct STLMesh: Equatable {
@@ -88,6 +90,12 @@ struct STLMesh: Equatable {
     }
 
     var triangleCount: Int { triangles.count }
+
+    /// True when at least one triangle carries an explicit OpenSCAD / 3MF / OFF color.
+    var hasPerTriangleColors: Bool {
+        guard let colors = triangleColors, colors.count == triangles.count else { return false }
+        return colors.contains(where: { $0 != nil })
+    }
 }
 
 extension STLMesh {
@@ -411,18 +419,7 @@ enum STLParser {
                 elements.append(SCNGeometryElement(data: data, primitiveType: .triangles,
                                                    primitiveCount: indices.count / 3,
                                                    bytesPerIndex: MemoryLayout<Int32>.size))
-                let material = SCNMaterial()
-                if let c {
-                    material.diffuse.contents = NSColor(calibratedRed: c.r, green: c.g, blue: c.b, alpha: c.a)
-                    if c.a < 1 { material.transparency = c.a }
-                } else {
-                    material.diffuse.contents = color
-                }
-                material.specular.contents = NSColor(white: 0.35, alpha: 1)
-                material.shininess = 0.35
-                material.lightingModel = .blinn
-                material.isDoubleSided = false
-                materials.append(material)
+                materials.append(makeMaterial(for: c, fallback: color))
             }
             let geometry = SCNGeometry(sources: [vertexSource, normalSource], elements: elements)
             geometry.materials = materials
@@ -446,6 +443,59 @@ enum STLParser {
         material.isDoubleSided = false
         geometry.materials = [material]
         return geometry
+    }
+
+    /// Creates a SceneKit material tuned for multi-color CAD & populated PCB rendering
+    /// (warm metallic sheen for gold/copper traces & pins, bright specular for silver leads,
+    /// subtle edge definition on dark charcoal ICs/headers, and satin finish on FR-4/plastics).
+    static func makeMaterial(for c: STLColor?, fallback: NSColor) -> SCNMaterial {
+        let material = SCNMaterial()
+        material.lightingModel = .blinn
+        if let c {
+            let maxC = max(c.r, max(c.g, c.b))
+            let minC = min(c.r, min(c.g, c.b))
+            let isDark = maxC < 0.24
+            let isGoldOrCopper = c.r > 0.65 && c.g > 0.42 && c.b < 0.45 && (c.r - c.b) > 0.25
+            let isSilver = minC > 0.68 && (maxC - minC) < 0.12
+
+            if isDark {
+                let lift = 0.04
+                material.diffuse.contents = NSColor(
+                    calibratedRed: min(1, c.r + lift),
+                    green: min(1, c.g + lift),
+                    blue: min(1, c.b + lift),
+                    alpha: 1
+                )
+                material.specular.contents = NSColor(white: 0.28, alpha: 1)
+                material.shininess = 0.35
+            } else if isGoldOrCopper {
+                material.diffuse.contents = NSColor(calibratedRed: c.r, green: c.g, blue: c.b, alpha: 1)
+                material.specular.contents = NSColor(calibratedRed: 0.95, green: 0.85, blue: 0.55, alpha: 1)
+                material.shininess = 0.72
+            } else if isSilver {
+                material.diffuse.contents = NSColor(calibratedRed: c.r, green: c.g, blue: c.b, alpha: 1)
+                material.specular.contents = NSColor(white: 0.85, alpha: 1)
+                material.shininess = 0.75
+            } else {
+                material.diffuse.contents = NSColor(calibratedRed: c.r, green: c.g, blue: c.b, alpha: 1)
+                material.specular.contents = NSColor(white: 0.42, alpha: 1)
+                material.shininess = 0.45
+            }
+
+            if c.a < 0.99 {
+                material.transparency = CGFloat(c.a)
+                material.writesToDepthBuffer = false
+                material.isDoubleSided = true
+            } else {
+                material.isDoubleSided = false
+            }
+        } else {
+            material.diffuse.contents = fallback
+            material.specular.contents = NSColor(white: 0.35, alpha: 1)
+            material.shininess = 0.35
+            material.isDoubleSided = false
+        }
+        return material
     }
 
     private static func shift(_ v: STLVector, cx: Float, cy: Float, z0: Float) -> SCNVector3 {

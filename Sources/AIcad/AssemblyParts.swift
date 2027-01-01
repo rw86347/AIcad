@@ -305,7 +305,7 @@ enum AssemblyParts {
             if Task.isCancelled { return }
             let code = partSource(header: header, part: part)
             if let result = try? await OpenSCADEngine.compile(scad: code, binary: binary, timeout: 120,
-                                                              assetsDirectory: assetsDirectory, preserveColors: false),
+                                                              assetsDirectory: assetsDirectory, preserveColors: true, annotateAssembly: false),
                !result.mesh.triangles.isEmpty {
                 meshes.append(result.mesh)
                 kept.append(part)

@@ -399,17 +399,27 @@ struct SceneKitContainer: NSViewRepresentable {
             frameModel(in: view)
         }
 
+        private var originalMaterials: [String: [(diffuse: Any?, transparency: CGFloat)]] = [:]
+        private var multiColorPartIDs: Set<String> = []
+
         func show(mesh: STLMesh?) {
             displayedMesh = mesh
+            originalMaterials.removeAll()
+            multiColorPartIDs.removeAll()
             modelNode.childNodes.forEach { $0.removeFromParentNode() }
             guard let mesh else {
                 modelRadius = 40
                 return
             }
             let geometry = STLParser.makeGeometry(from: mesh)
+            geometry.materials = geometry.materials.map { ($0.copy() as? SCNMaterial) ?? $0 }
             let node = SCNNode(geometry: geometry)
             node.name = "model"
             modelNode.addChildNode(node)
+            originalMaterials["model"] = geometry.materials.map { ($0.diffuse.contents, $0.transparency) }
+            if mesh.hasPerTriangleColors || geometry.materials.count > 1 {
+                multiColorPartIDs.insert("model")
+            }
             // Multi-part assemblies: keep the combined node (hidden) for hit-testing and proof
             // rendering, and draw each logical part as its own named node with its own materials.
             let partCount = mesh.assemblyPartCount
@@ -429,9 +439,13 @@ struct SceneKitContainer: NSViewRepresentable {
                     let partNode = SCNNode(geometry: partGeometry)
                     let label = index < mesh.partNames.count ? mesh.partNames[index] : "Part \(index + 1)"
                     partNode.name = "part:\(index):\(label)"
+                    let partID = "part:\(index)"
+                    originalMaterials[partID] = partGeometry.materials.map { ($0.diffuse.contents, $0.transparency) }
+                    if sub.hasPerTriangleColors || partGeometry.materials.count > 1 {
+                        multiColorPartIDs.insert(partID)
+                    }
                     modelNode.addChildNode(partNode)
                 }
-            } else {
             }
             let sx = mesh.bounds.sizeX
             let sy = mesh.bounds.sizeY
@@ -619,18 +633,28 @@ struct SceneKitContainer: NSViewRepresentable {
                 node.opacity = CGFloat(alpha)
                 let transparent = alpha < 0.99
                 node.renderingOrder = transparent ? 10 : 0
-                let recolor = store.partCustomColors[id] != nil || id.hasPrefix("part:")
+                let hasCustomColor = store.partCustomColors[id] != nil
+                let isMultiColor = multiColorPartIDs.contains(id)
+                let recolor = hasCustomColor || (id.hasPrefix("part:") && !isMultiColor)
                 let rgb = store.partColorRGB(for: id)
-                for material in node.geometry?.materials ?? [] {
+                let originals = originalMaterials[id]
+                let materials = node.geometry?.materials ?? []
+                for (matIndex, material) in materials.enumerated() {
+                    let baseTransparency: CGFloat = (originals != nil && matIndex < originals!.count)
+                        ? originals![matIndex].transparency
+                        : 1
                     if recolor {
                         material.diffuse.contents = NSColor(calibratedRed: rgb[0], green: rgb[1], blue: rgb[2], alpha: 1)
+                    } else if let originals, matIndex < originals.count {
+                        material.diffuse.contents = originals[matIndex].diffuse
                     }
-                    material.transparency = 1
-                    material.writesToDepthBuffer = !transparent
+                    material.transparency = baseTransparency
+                    let matTransparent = transparent || baseTransparency < 0.99
+                    material.writesToDepthBuffer = !matTransparent
                     material.readsFromDepthBuffer = true
                     material.blendMode = .alpha
                     material.transparencyMode = .dualLayer
-                    material.isDoubleSided = transparent
+                    material.isDoubleSided = matTransparent
                     if selected {
                         material.emission.contents = NSColor(calibratedRed: 0.25, green: 0.75, blue: 1.0, alpha: 1)
                         material.emission.intensity = 0.35
